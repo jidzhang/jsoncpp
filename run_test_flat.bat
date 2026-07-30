@@ -1,0 +1,38 @@
+@echo off
+REM ===========================================================================
+REM  Test the flattened src-flat/json/ copy with the official test_lib_json.
+REM  Headers are copied into a json/ subdir so the test's <json/...> includes
+REM  resolve; the flattened .cpp use local includes (StdAfx disabled).
+REM ===========================================================================
+setlocal
+call "C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+cd /d "%~dp0"
+set ROOT=%cd%
+set OUT=%ROOT%\_test_flat
+set FLAT=%ROOT%\src-flat\json
+
+if exist "%OUT%" rmdir /s /q "%OUT%"
+mkdir "%OUT%\json"
+copy /y "%FLAT%\*.h"   "%OUT%\json\" >nul
+copy /y "%FLAT%\*.inl" "%OUT%\json\" >nul
+
+echo [1/2] compiling flattened src-flat/json + tests...
+cl /nologo /EHsc /MTd /W3 /std:c++14 /utf-8 /D_CRT_SECURE_NO_WARNINGS ^
+ /I"%OUT%" /I"%FLAT%" /I"%ROOT%\src\test_lib_json" ^
+ "%FLAT%\json_reader.cpp" ^
+ "%FLAT%\json_value.cpp" ^
+ "%FLAT%\json_writer.cpp" ^
+ "%ROOT%\src\test_lib_json\main.cpp" ^
+ "%ROOT%\src\test_lib_json\jsontest.cpp" ^
+ "%ROOT%\src\test_lib_json\fuzz.cpp" ^
+ /Fo"%OUT%\\" /Fe"%OUT%\test_flat.exe" > "%OUT%\build.log" 2>&1
+if errorlevel 1 (
+  echo [BUILD FAILED] see _test_flat\build.log
+  type "%OUT%\build.log"
+  exit /b 1
+)
+echo [OK] build done
+
+echo [2/2] running unit tests against flattened src-flat/json/...
+"%OUT%\test_flat.exe"
+echo TEST_EXIT=%errorlevel%
