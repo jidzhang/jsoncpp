@@ -709,7 +709,13 @@ Value::Int64 Value::asInt64() const {
     JSON_ASSERT_MESSAGE(isInt64(), "LargestUInt out of Int64 range");
     return Int64(value_.uint_);
   case realValue:
-    JSON_ASSERT_MESSAGE(InRange(value_.real_, minInt64, maxInt64),
+    // maxInt64 (2^63-1) is not exactly representable as a double; it rounds up
+    // to 2^63. Use a strict upper bound so that exactly 2^63.0 is rejected
+    // instead of slipping through and undergoing an out-of-range double->Int64
+    // conversion (UB). Mirrors isInt64(); IsIntegral is intentionally omitted
+    // to preserve the historical truncation of in-range non-integral doubles.
+    JSON_ASSERT_MESSAGE(value_.real_ >= double(minInt64) &&
+                            value_.real_ < double(maxInt64),
                         "double out of Int64 range");
     return Int64(value_.real_);
   case nullValue:
@@ -730,7 +736,11 @@ Value::UInt64 Value::asUInt64() const {
   case uintValue:
     return UInt64(value_.uint_);
   case realValue:
-    JSON_ASSERT_MESSAGE(InRange(value_.real_, 0, maxUInt64),
+    // maxUInt64 (2^64-1) is not exactly representable as a double; it rounds
+    // up to 2^64. Use a strict upper bound (maxUInt64AsDouble) so that exactly
+    // 2^64.0 is rejected instead of slipping through and undergoing an
+    // out-of-range double->UInt64 conversion (UB). Mirrors isUInt64().
+    JSON_ASSERT_MESSAGE(value_.real_ >= 0 && value_.real_ < maxUInt64AsDouble,
                         "double out of UInt64 range");
     return UInt64(value_.real_);
   case nullValue:
@@ -1632,11 +1642,18 @@ Value& Path::make(Value& root) const {
     if (arg.kind_ == PathArgument::kindIndex) {
       if (!node->isArray()) {
         // Error: node is not an array at position ...
+        // Throw instead of falling through to operator[](ArrayIndex), whose
+        // assert is compiled out in release and would then dereference
+        // value_.map_ as a wild pointer.
+        throwLogicError("Path::make: non-array node where an array index was "
+                        "expected");
       }
       node = &((*node)[arg.index_]);
     } else if (arg.kind_ == PathArgument::kindKey) {
       if (!node->isObject()) {
         // Error: node is not an object at position...
+        throwLogicError("Path::make: non-object node where an object key was "
+                        "expected");
       }
       node = &((*node)[arg.key_]);
     }

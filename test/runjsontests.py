@@ -20,7 +20,12 @@ def getStatusOutput(cmd):
     Note: os.popen().close() would return None for 0.
     """
     print(cmd, file=sys.stderr)
-    pipe = os.popen(cmd)
+    # Merge the child's stderr into stdout so its diagnostics are captured here
+    # rather than leaking to the build logger. Without this, jsontestrunner's
+    # "Syntax error: ..." line (printed for expected-failure cases) reaches
+    # MSBuild's CustomBuild scanner, which treats the "error:" text as a
+    # compile error and fails the step (MSB8066) even though every test passed.
+    pipe = os.popen(cmd + ' 2>&1')
     process_output = pipe.read()
     try:
         # We have been using os.popen(). When we read() the result

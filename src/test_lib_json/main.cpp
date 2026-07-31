@@ -2026,6 +2026,38 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, precision) {
   expected = "0.233";
   result = Json::writeString(b, v);
   JSONTEST_ASSERT_STRING_EQUAL(expected, result);
+
+  // Regression (issue #1): precision=0 with decimalPlaces must round to an
+  // integer WITHOUT corrupting the magnitude or producing invalid JSON like
+  // "1.0" (for 10.0) or ".0" (for 0.0). Backported from upstream master.
+  b.settings_["precision"] = 0;
+  b.settings_["precisionType"] = "decimal";
+  v = 123.56345694873740545068;
+  expected = "124";
+  result = Json::writeString(b, v);
+  JSONTEST_ASSERT_STRING_EQUAL(expected, result);
+
+  v = 1230.001;
+  expected = "1230";
+  result = Json::writeString(b, v);
+  JSONTEST_ASSERT_STRING_EQUAL(expected, result);
+
+  v = 1231.5;
+  expected = "1232";
+  result = Json::writeString(b, v);
+  JSONTEST_ASSERT_STRING_EQUAL(expected, result);
+
+  // Exact multiples of 10 must keep their magnitude (was silently shrunk 10x).
+  v = 10.0;
+  expected = "10";
+  result = Json::writeString(b, v);
+  JSONTEST_ASSERT_STRING_EQUAL(expected, result);
+
+  // 0.0 must stay a valid number (was emitted as the illegal ".0").
+  v = 0.0;
+  expected = "0";
+  result = Json::writeString(b, v);
+  JSONTEST_ASSERT_STRING_EQUAL(expected, result);
 }
 JSONTEST_FIXTURE_LOCAL(ValueTest, searchValueByPath) {
   Json::Value root, subroot;
@@ -2109,6 +2141,40 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, searchValueByPath) {
     const Json::String outcome = writer.write(root);
     JSONTEST_ASSERT_STRING_EQUAL(expected, outcome);
   }
+}
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, asInt64UInt64Boundary) {
+  // Regression (#6): asInt64()/asUInt64() must reject a double sitting exactly
+  // on the 2^63 / 2^64 boundary. The old InRange() check used <= against a
+  // double-rounded upper bound (double(maxInt64) rounds up to 2^63), so
+  // exactly 2^63.0 slipped through the assert and the subsequent
+  // double->integer conversion was UB (MSVC yields INT64_MIN). It must throw.
+  Json::Value v;
+  v = 9223372036854775808.0; // exactly 2^63
+  JSONTEST_ASSERT_THROWS(v.asInt64());
+  v = 18446744073709551616.0; // exactly 2^64
+  JSONTEST_ASSERT_THROWS(v.asUInt64());
+  // In-range doubles must still convert (guard against over-rejection).
+  v = 123.0;
+  JSONTEST_ASSERT_EQUAL(Json::Int64(123), v.asInt64());
+  JSONTEST_ASSERT_EQUAL(Json::UInt64(123), v.asUInt64());
+}
+
+// Regression (#7): Path::make on a node whose type does not match the path
+// argument must throw. The old code only had an empty "// Error:" comment, so
+// in release builds (asserts compiled out) it fell through to operator[] on a
+// non-array/non-object node and dereferenced value_.map_ as a wild pointer.
+// In debug/test builds operator[]'s own assert already throws, so this test
+// also pins the release-safe fix and guards against future regression.
+JSONTEST_FIXTURE_LOCAL(ValueTest, pathMakeTypeMismatch) {
+  Json::Value root;
+  root["property1"][0] = 0;              // property1 is an array
+  root["property2"]["object"] = "object"; // property2 is an object
+
+  // Index argument applied to a non-array (object) node -> throw.
+  JSONTEST_ASSERT_THROWS(Json::Path(".property2.[0]").make(root));
+  // Key argument applied to a non-object (array) node -> throw.
+  JSONTEST_ASSERT_THROWS(Json::Path(".property1.hello").make(root));
 }
 struct FastWriterTest : JsonTest::TestCase {};
 
@@ -2311,6 +2377,17 @@ JSONTEST_FIXTURE_LOCAL(StyledWriterTest, writeValueWithComment) {
   }
 }
 
+// Regression (issue #2): an object key may legitimately contain an embedded
+// NUL (CZString stores keys by length). StyledWriter must emit the full key,
+// not truncate it at the NUL the way valueToQuotedString(name.c_str()) did.
+JSONTEST_FIXTURE_LOCAL(StyledWriterTest, embeddedNULInKey) {
+  Json::StyledWriter writer;
+  Json::Value root;
+  root[Json::String("a\0b", 3)] = 1;
+  const Json::String result = writer.write(root);
+  JSONTEST_ASSERT(result.find("\"a\\u0000b\"") != Json::String::npos);
+}
+
 struct StyledStreamWriterTest : JsonTest::TestCase {};
 
 JSONTEST_FIXTURE_LOCAL(StyledStreamWriterTest, writeNumericValue) {
@@ -2455,6 +2532,18 @@ JSONTEST_FIXTURE_LOCAL(StyledStreamWriterTest, writeValueWithComment) {
     const Json::String result = sout.str();
     JSONTEST_ASSERT_STRING_EQUAL(expected, result);
   }
+}
+
+// Regression (issue #2): see StyledWriterTest::embeddedNULInKey. The stream
+// variant had the same strlen-based truncation.
+JSONTEST_FIXTURE_LOCAL(StyledStreamWriterTest, embeddedNULInKey) {
+  Json::StyledStreamWriter writer;
+  Json::Value root;
+  root[Json::String("a\0b", 3)] = 1;
+  Json::OStringStream sout;
+  writer.write(sout, root);
+  const Json::String result = sout.str();
+  JSONTEST_ASSERT(result.find("\"a\\u0000b\"") != Json::String::npos);
 }
 
 struct StreamWriterTest : JsonTest::TestCase {};
@@ -2774,6 +2863,35 @@ JSONTEST_FIXTURE_LOCAL(ReaderTest, streamParseWithNoErrors) {
   std::string styled = "{ \"property\" : \"value\" }";
   std::istringstream iss(styled);
   checkParse(iss);
+}
+
+// KNOWN QUIRK (#4, intentionally unfixed -- see review-report.md 二、4). The
+// deprecated Reader::parse(std::istream&) slurps the stream with std::getline
+// using static_cast<char>(EOF) == 0xFF as the delimiter, so a 0xFF byte
+// silently truncates the document. This test pins that behavior so any future
+// change (e.g. backporting the rdbuf fix from upstream) trips it and forces a
+// conscious decision. If the assertions below start failing, the 0xFF
+// truncation was probably fixed -- update the test and the report on purpose.
+JSONTEST_FIXTURE_LOCAL(ReaderTest, parseStreamWithFFByte) {
+  Json::Reader reader;
+  // 0xFF after a complete value: truncation is harmless here (trailing ignored).
+  {
+    std::string doc{'[', '1', ']', static_cast<char>(0xFF), ' ', 'g', 'a',
+                    'r',  'b', 'a', 'g',                  'e'};
+    std::istringstream iss(doc);
+    Json::Value root;
+    JSONTEST_ASSERT(reader.parse(iss, root));
+    JSONTEST_ASSERT(root.isArray());
+    JSONTEST_ASSERT_EQUAL(Json::Value(1), root[0]);
+  }
+  // 0xFF inside a string, closing quote after it: truncation cuts the string
+  // to `"a`, so parse FAILS today. This assertion FLIPS if #4 ever gets fixed.
+  {
+    std::string doc{'[', '"', 'a', static_cast<char>(0xFF), 'b', '"', ']'};
+    std::istringstream iss(doc);
+    Json::Value root;
+    JSONTEST_ASSERT(!reader.parse(iss, root));
+  }
 }
 
 JSONTEST_FIXTURE_LOCAL(ReaderTest, parseWithNoErrorsTestingOffsets) {

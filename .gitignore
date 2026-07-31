@@ -9,7 +9,6 @@
 /bin/
 /libs/
 /doc/doxyfile
-/dist/
 
 # MSVC project files:
 *.sln
