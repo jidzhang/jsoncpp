@@ -1,123 +1,123 @@
-# jsoncpp-00.11.0 全库代码评审报告
+# jsoncpp-00.11.0 Full-Library Code Review Report
 
-日期：2026-07-30
-范围：方案 B（全库通用排查）——核心源码 `src/lib_json/`（json_reader.cpp / json_value.cpp / json_writer.cpp / json_tool.h / json_valueiterator.inl）+ 公共头文件 + 三份库副本同步核对。
-方法：4 个独立查找代理（reader / value / writer / 副本同步）+ 人工逐行复核全部核心源码 + 对抗性验证 + 与本地 upstream master（`D:\work\aicode\jsoncpp-master`，HEAD b5ab350）逐条对照。
+Date: 2026-07-30
+Scope: Plan B (full-library sweep) -- core sources `src/lib_json/` (json_reader.cpp / json_value.cpp / json_writer.cpp / json_tool.h / json_valueiterator.inl) + public headers + three-copy sync verification.
+Method: 4 independent search agents (reader / value / writer / copy sync) + manual line-by-line re-review of all core sources + adversarial verification + item-by-item comparison against local upstream master (`D:\work\aicode\jsoncpp-master`, HEAD b5ab350).
 
-## 一、三份库副本同步核对结论：同步，无功能性偏差
+## I. Three-copy sync check: in sync, no functional divergence
 
-对每对副本做了去注释、去全部空白后的内容哈希比对（include 路径差异先行剥离）：
+Each pair of copies was compared by content hash after stripping comments and all whitespace (include-path differences removed first):
 
-| 内容 | src/lib_json vs src-flat | src/lib_json vs dist |
+| Item | src/lib_json vs src-flat | src/lib_json vs dist |
 |------|--------------------------|----------------------|
-| json_reader.cpp / json_value.cpp / json_writer.cpp | 完全一致 | 完全一致 |
-| json_tool.h / json_valueiterator.inl | 完全一致 | 完全一致 |
-| version/allocator/forwards/json_features/value/reader/writer/assertions 头文件 | 完全一致 | 完全一致 |
-| config.h | 完全一致 | 见下注 |
+| json_reader.cpp / json_value.cpp / json_writer.cpp | identical | identical |
+| json_tool.h / json_valueiterator.inl | identical | identical |
+| version/allocator/forwards/json_features/value/reader/writer/assertions headers | identical | identical |
+| config.h | identical | see note below |
 
-注：`dist/json/json.h` 的 config.h 段缺少 `JSONCPP_CXX_STD_11` 定义块，但该定义块存在于合并版头部前言（dist/json/json.h:76-83）和 `dist/json/json-forwards.h:82`，且在所有使用点之前，三份副本预处理结果等价。属编排差异，非缺陷；下次重新生成 dist 时建议保持一致以免误导后续比对。
+Note: the config.h section of `dist/json/json.h` lacks the `JSONCPP_CXX_STD_11` definition block, but that block exists in the amalgamation preamble (dist/json/json.h:76-83) and at `dist/json/json-forwards.h:82`, before all use sites; the preprocessed results of the three copies are equivalent. This is an arrangement difference, not a defect; when regenerating dist next time, it is recommended to keep them consistent so future comparisons are not misled.
 
-## 二、确认缺陷（按严重程度排序）
+## II. Confirmed defects (ordered by severity)
 
-### 1.【高】十进制精度模式下数值被静默改小 / 输出非法 JSON —— 上游已修
+### 1. [High] In decimalPlaces precision mode numbers are silently shrunk / invalid JSON is emitted -- fixed upstream
 
-- 位置：`src/lib_json/json_writer.cpp:153-164`（valueToString(double,…) 中去零与补 ".0" 的顺序），配合 `src/lib_json/json_tool.h:119`（fixZerosInTheEnd）
-- 缺陷：`precisionType=decimalPlaces` 时先 strip 尾部零、后补 ".0"。
-  - `StreamWriterBuilder b; b["precisionType"]="decimal"; b["precision"]=2;` 写 `Json::Value(10.0)`：`%.2f` → "10.00" → 去零 → "10." → 输出 **"10."**，严格 JSON 非法（jsoncpp 自己能读回，其他解析器拒绝）。
-  - `precision=0` 时 `Json::Value(10.0)`：`%.0f` → "10" → 去零 → "1" → 补 ".0" → **"1.0"，数值被改小 10 倍**；`Json::Value(0.0)` → "0" → 全部剥光 → 补 ".0" → **".0"**，非法 JSON。100.0 → "1.0" 同理。
-- 上游状态：master 已修——把补 ".0" 移到 strip 之前，fixZerosInTheEnd 增加 precision 参数与 `begin != (end-2)` 守卫。
-- 修复思路（C++03）：照抄 master 两处改动即可，均为 C++03 代码：调整 valueToString 中两个 erase 的顺序；fixZerosInTheEnd 加 `unsigned precision` 形参（为 0 时返回 end-2 保留整数部分）。
+- Location: `src/lib_json/json_writer.cpp:153-164` (order of zero-stripping and ".0" appending inside valueToString(double,...)), together with `src/lib_json/json_tool.h:119` (fixZerosInTheEnd)
+- Defect: with `precisionType=decimalPlaces`, trailing zeros are stripped first and ".0" appended afterwards.
+  - `StreamWriterBuilder b; b["precisionType"]="decimal"; b["precision"]=2;` writing `Json::Value(10.0)`: `%.2f` -> "10.00" -> strip zeros -> "10." -> output **"10."**, invalid strict JSON (jsoncpp itself reads it back; other parsers reject it).
+  - With `precision=0`, `Json::Value(10.0)`: `%.0f` -> "10" -> strip zeros -> "1" -> append ".0" -> **"1.0", the value silently shrunk 10x**; `Json::Value(0.0)` -> "0" -> stripped bare -> append ".0" -> **".0"**, invalid JSON. Same for 100.0 -> "1.0".
+- Upstream status: fixed in master -- ".0" appending moved before stripping, and fixZerosInTheEnd gained a precision parameter and a `begin != (end-2)` guard.
+- Fix approach (C++03): copy master's two changes verbatim, both are C++03 code: swap the order of the two erases in valueToString; give fixZerosInTheEnd an `unsigned precision` parameter (when 0, return end-2 to keep the integer part).
 
-### 2.【高】StyledWriter / StyledStreamWriter 截断含内嵌 NUL 的对象键 —— 上游已修
+### 2. [High] StyledWriter / StyledStreamWriter truncate object keys containing embedded NULs -- fixed upstream
 
-- 位置：`src/lib_json/json_writer.cpp:492`（StyledWriter）、`:711`（StyledStreamWriter）
-- 缺陷：objectValue 分支用 `valueToQuotedString(name.c_str())`（strlen 计长）。键可合法含 `\u0000`（CZString 按长度存储）。`root[String("a\0b",3)]=1;` 时 FastWriter/BuiltStyledStreamWriter 输出完整键 `"a\u0000b"`，StyledWriter 只输出 `"a"`；两个键 "a\0b"、"a\0c" 会输出重复的 `"a"` 键。
-- 上游状态：master 已修（`valueToQuotedString(name.c_str(), name.size())`）。
-- 修复思路（C++03）：改用同文件已有的 `valueToQuotedStringN(name.data(), static_cast<unsigned>(name.length()))`，与 BuiltStyledStreamWriter 一致。
+- Location: `src/lib_json/json_writer.cpp:492` (StyledWriter), `:711` (StyledStreamWriter)
+- Defect: the objectValue branch uses `valueToQuotedString(name.c_str())` (strlen-based length). Keys may legitimately contain `\u0000` (CZString stores by length). With `root[String("a\0b",3)]=1;`, FastWriter/BuiltStyledStreamWriter emit the full key `"a\u0000b"` while StyledWriter emits only `"a"`; two keys "a\0b" and "a\0c" produce duplicate `"a"` keys.
+- Upstream status: fixed in master (`valueToQuotedString(name.c_str(), name.size())`).
+- Fix approach (C++03): switch to `valueToQuotedStringN(name.data(), static_cast<unsigned>(name.length()))`, already present in the same file, consistent with BuiltStyledStreamWriter.
 
-### 3.【中】裸 "-" 被解析为数字 0
+### 3. [Medium] A bare "-" parses as the number 0
 
-- 位置：`src/lib_json/json_reader.cpp:560`（Reader::decodeNumber）、`:1598`（OurReader::decodeNumber）
-- 缺陷：符号后不检查是否有数字。解析 `[-]`：readNumber 一无所获，token 为 "-"，decodeNumber 跳过 '-' 后循环体不执行，value=0，decoded = 0，parse 成功。
-- 上游状态：master 同样未修（既有宽松行为）。
-- 修复思路：循环前检查 `current == token.end_`（无数字）则转 decodeDouble（流解析 "-" 必失败 → 报 "is not a number"）。
+- Location: `src/lib_json/json_reader.cpp:560` (Reader::decodeNumber), `:1598` (OurReader::decodeNumber)
+- Defect: no check that digits follow the sign. Parsing `[-]`: readNumber gets nothing, the token is "-", decodeNumber skips '-' and the loop body never runs, value=0, decoded=0, parse succeeds.
+- Upstream status: unfixed in master too (existing lenient behavior).
+- Fix approach: before the loop, check `current == token.end_` (no digits) and fall through to decodeDouble (stream-parsing "-" always fails -> reports "is not a number").
 
-### 4.【中】Reader::parse(std::istream&) 在 0xFF 字节处静默截断
+### 4. [Medium] Reader::parse(std::istream&) silently truncates at a 0xFF byte
 
-- 位置：`src/lib_json/json_reader.cpp:113`
-- 缺陷：`std::getline(is, doc, static_cast<char>(EOF))`，(char)EOF 即 0xFF。流中任何 0xFF 字节被视为输入结束：`"1\xFFgarbage"` → doc="1" → parse 成功，尾部被静默忽略。仅影响已弃用的 Reader；现代 parseFromStream 走 rdbuf 不受影响。
-- 上游状态：master 同样未修。
-- 修复思路：改用 `OStringStream s; s << is.rdbuf();`（与 parseFromStream 相同写法）。
-- **处置（2026-07-31）：评估后决定不修。** 已按此思路实现并跑通特征测试，但实测发现该改动会改变行为——当 0xFF 落在字符串（或注释）内部、且闭合符号在 0xFF 之后时（如 `["a\xFFb"]`），旧实现被 getline 截断成未闭合字符串 → 解析失败；改成读全文后，被旧 Reader 宽松地接受（原样保留 0xFF 字节）→ 解析成功。即"失败 → 成功"，方向更宽松，且只影响本就非法（含 0xFF）的输入。鉴于：该接口已弃用、0xFF 在合法 JSON 中永不出现、且改动需与上游永久分叉——性价比不足，已撤回代码改动。**保留 characterization 测试 `ReaderTest/parseStreamWithFFByte` 持续盯防**：该测试钉住当前"0xFF 截断"行为（`["a\xFFb"]` 经流输入被截断成 `["a` → 解析失败），一旦将来回移 rdbuf 修法或改动取流逻辑就会失败，逼维护者做有意识决定；测试失败多半意味着 #4 已被修，需同步更新本条目。
+- Location: `src/lib_json/json_reader.cpp:113`
+- Defect: `std::getline(is, doc, static_cast<char>(EOF))`, and (char)EOF is 0xFF. Any 0xFF byte in the stream is treated as end of input: `"1\xFFgarbage"` -> doc="1" -> parse succeeds, the tail silently ignored. Only affects the deprecated Reader; the modern parseFromStream goes through rdbuf and is unaffected.
+- Upstream status: unfixed in master too.
+- Fix approach: use `OStringStream s; s << is.rdbuf();` (same as parseFromStream).
+- **Disposition (2026-07-31): evaluated, decided not to fix.** Implemented along these lines and the characterization test passed, but testing showed the change alters behavior -- when 0xFF falls inside a string (or comment) and the closing quote comes after it (e.g. `["a\xFFb"]`), the old implementation truncates at getline into an unterminated string -> parse fails; after the change the input is leniently accepted by the old Reader (0xFF bytes kept as-is) -> parse succeeds. I.e. "failure -> success", a loosening direction, affecting only input that is already invalid (contains 0xFF). Given: the interface is deprecated, 0xFF never occurs in valid JSON, and the change would fork from upstream permanently -- not worth it, so the code change was reverted. **The characterization test `ReaderTest/parseStreamWithFFByte` is kept as a tripwire**: it pins the current "0xFF truncation" behavior (`["a\xFFb"]` via stream input gets truncated to `["a` -> parse fails); any future backport of the rdbuf fix or change to the stream-slurping logic trips it and forces a conscious decision; a failing test most likely means #4 was fixed, and this entry must be updated accordingly.
 
-### 5.【中】长度限定缓冲区中的内嵌 NUL 被当作流结束，failIfExtra 失效
+### 5. [Medium] Embedded NULs in length-bounded buffers are treated as end-of-stream, defeating failIfExtra
 
-- 位置：`src/lib_json/json_reader.cpp:301`（Reader::readToken）、`:1285`（OurReader::readToken）
-- 缺陷：getNextChar 在 end_ 处和内嵌 '\0' 处都返回 0，`case 0` 一律 tokenEndOfStream。对 9 字节缓冲 "1\0garbage" 且 failIfExtra=true 调用 parse：NUL 被当作文档结束，后续 7 字节垃圾被静默接受。
-- 上游状态：master 同样未修。
-- 修复思路：readToken 取字符前先判 `current_ == end_`，仅此时才 tokenEndOfStream；内嵌 NUL 落入 default → tokenError。
+- Location: `src/lib_json/json_reader.cpp:301` (Reader::readToken), `:1285` (OurReader::readToken)
+- Defect: getNextChar returns 0 both at end_ and at an embedded '\0', and `case 0` always yields tokenEndOfStream. Calling parse on a 9-byte buffer "1\0garbage" with failIfExtra=true: the NUL is taken as end of document and the trailing 7 bytes of garbage are silently accepted.
+- Upstream status: unfixed in master too.
+- Fix approach: in readToken, check `current_ == end_` before taking a character and only then return tokenEndOfStream; embedded NULs fall into default -> tokenError.
 
-### 6.【中】asInt64 / asUInt64 对 realValue 的范围断言在 2^63 / 2^64 边界失效 → UB
+### 6. [Medium] asInt64 / asUInt64 range assertions on realValue fail at the 2^63 / 2^64 boundaries -> UB
 
-- 位置：`src/lib_json/json_value.cpp:712`（asInt64）、`:733`（asUInt64）
-- 缺陷：`InRange(d, minInt64, maxInt64)` 中 `double(maxInt64)` 向上舍入为 2^63，`double(maxUInt64)` 为 2^64，故 `Json::Value(9223372036854775808.0).asInt64()`、`Json::Value(18446744073709551616.0).asUInt64()` 通过断言后做越界 double→整数转换（UB；MSVC 得到 INT64_MIN/0x8000000000000000）。同文件的 isInt64()/isUInt64() 用严格 `<` 比较，行为自相矛盾。
-- 上游状态：master 同样未修（asInt64 只加了 minInt64 精确值断言）。
-- 修复思路：realValue 分支改用与 isInt64()/isUInt64() 相同的严格比较（`< double(maxInt64)` / `< maxUInt64AsDouble`）。
-- **已修（2026-07-31）：** 三份副本的 realValue 断言均改为严格 `<`（对齐 isInt64/isUInt64），回归测试 `ValueTest/asInt64UInt64Boundary`（修复前失败、修复后通过），三个 run_test*.bat 全绿。
+- Location: `src/lib_json/json_value.cpp:712` (asInt64), `:733` (asUInt64)
+- Defect: in `InRange(d, minInt64, maxInt64)`, `double(maxInt64)` rounds up to 2^63 and `double(maxUInt64)` is 2^64, so `Json::Value(9223372036854775808.0).asInt64()` and `Json::Value(18446744073709551616.0).asUInt64()` pass the assertion and then perform an out-of-range double -> integer conversion (UB; MSVC yields INT64_MIN/0x8000000000000000). isInt64()/isUInt64() in the same file use strict `<` comparisons -- the behavior is self-contradictory.
+- Upstream status: unfixed in master too (asInt64 only gained an exact minInt64 assertion).
+- Fix approach: make the realValue branches use the same strict comparisons as isInt64()/isUInt64() (`< double(maxInt64)` / `< maxUInt64AsDouble`).
+- **Fixed (2026-07-31):** the realValue assertions in all three copies now use strict `<` (aligned with isInt64/isUInt64); regression test `ValueTest/asInt64UInt64Boundary` (failed before the fix, passes after); all three run_test*.bat green.
 
-### 7.【中低】Path::make 类型不符时不中止，release 构建野指针解引用
+### 7. [Medium-low] Path::make does not abort on type mismatch; release builds dereference a wild pointer
 
-- 位置：`src/lib_json/json_value.cpp:1627-1645`
-- 缺陷：`// Error: node is not an array` 只是注释。`Json::Value root(42); Json::Path(".[0].name").make(root);`：release 下 operator[](ArrayIndex) 的断言被编译掉，value_.map_（实为整数 42）被当作 map 指针调 lower_bound → 崩溃/堆损坏。debug 下断言救场。
-- 上游状态：master 同样未修。
-- 修复思路：类型不符时 throwLogicError（与库内其他失败路径一致）。
-- **已修（2026-07-31）：** `Path::make` 两处空 `// Error:` 占位改为 throwLogicError，三份副本同步，回归测试 `ValueTest/pathMakeTypeMismatch`，三个 run_test*.bat 全绿。
+- Location: `src/lib_json/json_value.cpp:1627-1645`
+- Defect: `// Error: node is not an array` is comment-only. With `Json::Value root(42); Json::Path(".[0].name").make(root);`, in release the assertion in operator[](ArrayIndex) is compiled out and value_.map_ (actually the integer 42) is used as a map pointer to call lower_bound -> crash/heap corruption. In debug the assertion catches it.
+- Upstream status: unfixed in master too.
+- Fix approach: throwLogicError on type mismatch (consistent with other failure paths in the library).
+- **Fixed (2026-07-31):** the two empty `// Error:` placeholders in `Path::make` now throwLogicError, synced to all three copies; regression test `ValueTest/pathMakeTypeMismatch`; all three run_test*.bat green.
 
-### 8.【中低】emitUTF8=true 原样输出控制字符 → 非法 JSON
+### 8. [Medium-low] emitUTF8=true passes control characters through verbatim -> invalid JSON
 
-- 位置：`src/lib_json/json_writer.cpp:315-316`
-- 缺陷：emitUTF8 分支对 switch 未匹配的字符一律 `result += *c`，0x00-0x1F（除 \b\f\n\r\t）原样进入输出。`b["emitUTF8"]=true` 写含 `\x01` 的字符串 → 输出含裸控制字符，jsoncpp 自己也读不回。
-- 上游状态：master 同样未修。
-- 修复思路：emitUTF8 分支仅放行 >= 0x20 的字符，< 0x20 仍走 `\u00XX`。
+- Location: `src/lib_json/json_writer.cpp:315-316`
+- Defect: the emitUTF8 branch does `result += *c` for any character unmatched by the switch, so 0x00-0x1F (except \b\f\n\r\t) enters the output verbatim. With `b["emitUTF8"]=true`, writing a string containing `\x01` emits bare control characters that jsoncpp itself cannot read back.
+- Upstream status: unfixed in master too.
+- Fix approach: the emitUTF8 branch admits only characters >= 0x20; < 0x20 still goes through `\u00XX`.
 
-### 9.【中低】代理对第二半截不校验是否低代理 → 静默产生错误码点
+### 9. [Medium-low] The second half of a surrogate pair is not validated as a low surrogate -> wrong code point produced silently
 
-- 位置：`src/lib_json/json_reader.cpp:709-713` 与 `:1789-1793`（OurReader）
-- 缺陷：`"\uD800\u0041"` 解码为 U+10041 而非报错；孤立低代理 `"\uDC00"` 直接进 codePointToUTF8 输出 3 字节 CESU-8（非法 UTF-8）。
-- 上游状态：master 同样未修。
-- 修复思路：校验 surrogatePair ∈ [0xDC00,0xDFFF]，否则 addError；低代理孤立出现同样报错。
+- Location: `src/lib_json/json_reader.cpp:709-713` and `:1789-1793` (OurReader)
+- Defect: `"\uD800\u0041"` decodes to U+10041 instead of erroring; a lone low surrogate `"\uDC00"` goes straight into codePointToUTF8 and emits 3-byte CESU-8 (invalid UTF-8).
+- Upstream status: unfixed in master too.
+- Fix approach: validate surrogatePair in [0xDC00,0xDFFF], else addError; a lone low surrogate errors likewise.
 
-### 10.【低】"+5"、 "-.5" 等非 JSON 数字被接受
+### 10. [Low] Non-JSON numbers like "+5" / "-.5" are accepted
 
-- 位置：`src/lib_json/json_reader.cpp:1243-1250`（'+' 分支）、readNumber 整数部分可为空
-- 缺陷：默认设置下 `+5` → 5、`-.5` → -0.5，均违反 JSON 语法却 parse 成功。'+' 分支本意是支持 +Infinity，副作用是放行一切前导 '+' 数字。
-- 上游状态：master 同样未修。
-- 修复思路：'+' 仅在 allowSpecialFloats 且匹配 Infinity 时放行；readNumber 要求整数部分至少一位数字，否则置 tokenError。
+- Location: `src/lib_json/json_reader.cpp:1243-1250` (the '+' branch), and readNumber allows an empty integer part
+- Defect: with default settings, `+5` -> 5 and `-.5` -> -0.5; both violate JSON syntax yet parse successfully. The '+' branch is meant to support +Infinity; its side effect is admitting any leading-'+' number.
+- Upstream status: unfixed in master too.
+- Fix approach: admit '+' only when allowSpecialFloats is on and Infinity matches; readNumber requires at least one digit in the integer part, else tokenError.
 
-## 三、低优先级 / 观察项（确认存在但不建议本轮处理）
+## III. Low priority / watch items (confirmed present, not recommended for this round)
 
-| # | 位置 | 问题 | 上游 |
-|---|------|------|------|
-| L1 | json_reader.cpp:390 / :1398 | 输入末尾的 `/*/` 被接受为完整注释（未终止注释漏报） | 未修 |
-| L2 | json_writer.cpp:197-205 | utf8ToCodepoint 把游离续字节(0x80-0xBF)当双字节前导并 s+=1，吞掉后一个字符（输入本身非法 UTF-8，GIGO 性质） | 未修 |
-| L3 | json_reader.cpp:215 / :1155 | dropped-null 占位符 offset 指向前一个逗号（offset 元数据偏差，仅影响 getOffsetStart/Limit 消费者） | 未修 |
-| L4 | json_value.cpp:463-466 | copyPayload 先 release 后 dup，dup 抛异常（OOM）后 value_ 悬空 → 析构 double-free | 未修 |
-| L5 | json_value.cpp:1153-1166 | insert(i, std::move(同数组元素)) 自别名时结果错误（C++11 构建） | 未修 |
-| L6 | json_value.cpp:1399-1403 | Comments::has/get 无 set() 那样的边界检查，非法 CommentPlacement 越界读 | 未修 |
-| L7 | json_value.cpp:280-284 | CZString 拷贝赋值浅拷贝（泄漏/双free隐患）；当前库内无调用路径（map 键为 const），属潜伏地雷 | 未修 |
-| L8 | json_valueiterator.inl:48 | computeDistance 一侧 isNull_ 时迭代悬奇异 map 迭代器（UB，需用户混用无关迭代器） | 未修 |
+| # | Location | Problem | Upstream |
+|---|----------|---------|----------|
+| L1 | json_reader.cpp:390 / :1398 | A trailing `/*/` is accepted as a complete comment (unterminated-comment underreport) | unfixed |
+| L2 | json_writer.cpp:197-205 | utf8ToCodepoint treats a stray continuation byte (0x80-0xBF) as a 2-byte lead and does s+=1, swallowing the next character (input is already invalid UTF-8; GIGO in nature) | unfixed |
+| L3 | json_reader.cpp:215 / :1155 | The dropped-null placeholder's offset points at the preceding comma (offset metadata skew; only affects getOffsetStart/Limit consumers) | unfixed |
+| L4 | json_value.cpp:463-466 | copyPayload releases before dup; if dup throws (OOM), value_ dangles -> double free at destruction | unfixed |
+| L5 | json_value.cpp:1153-1166 | insert(i, std::move(same-array element)) self-aliases to a wrong result (C++11 builds) | unfixed |
+| L6 | json_value.cpp:1399-1403 | Comments::has/get lack the bounds checking set() has; an invalid CommentPlacement reads out of bounds | unfixed |
+| L7 | json_value.cpp:280-284 | CZString copy assignment shallow-copies (leak/double-free hazard); no call path in the current library (map keys are const) -- a latent mine | unfixed |
+| L8 | json_valueiterator.inl:48 | computeDistance with one side isNull_ iterates a dangling singular map iterator (UB; requires the user to mix unrelated iterators) | unfixed |
 
-## 四、排除的候选（误报及理由）
+## IV. Rejected candidates (false positives and why)
 
-1. **decodeDouble 把 "1e-999"（整体下溢为 0）判为 "is not a number"** —— 上游 master 现行行为完全相同（`!isinf && fpclassify != FP_SUBNORMAL → 报错`），属上游有意决定，非缺陷。
-2. **StreamWriterBuilder 的 dropNullPlaceholders 产生非法 JSON** —— writer.h 文档明确说明该选项故意输出非严格 JSON（喂给浏览器 JS），有意行为。
-3. **fixNumericLocale 只处理 ',' 小数点** —— 现实 C locale 小数点只有 '.'/',' 两种，纯理论问题。
-4. **BuiltStyledStreamWriter 跨 write() 复用时 childValues_ 残留致错** —— 验证后不可达：cs_==All 时 isMultilineArray 短路且 childValues_ 从未填充；cs_!=All 时 isMultilineArray 每次先 clear。同一 writer 的 cs_ 固定，两条路径不会交错。
-5. **dist 缺 JSONCPP_CXX_STD_11 定义块（同步代理中断前的报告）** —— 定义块存在于 json.h:76-83 前言与 json-forwards.h，功能等价；哈希比对证实三份副本其余内容完全一致。
+1. **decodeDouble treating "1e-999" (total underflow to 0) as "is not a number"** -- upstream master's current behavior is exactly the same (`!isinf && fpclassify != FP_SUBNORMAL -> error`); an intentional upstream decision, not a defect.
+2. **StreamWriterBuilder's dropNullPlaceholders producing invalid JSON** -- writer.h documents that the option deliberately emits non-strict JSON (to feed browser JS); intentional behavior.
+3. **fixNumericLocale handling only the ',' decimal point** -- in practice the C locale decimal point is only '.'/','; a purely theoretical concern.
+4. **BuiltStyledStreamWriter reused across write() calls with stale childValues_** -- verified unreachable: when cs_==All, isMultilineArray short-circuits and childValues_ is never filled; when cs_!=All, isMultilineArray clears it first every time. A given writer's cs_ is fixed, so the two paths never interleave.
+5. **dist missing the JSONCPP_CXX_STD_11 definition block (from the interrupted sync-agent report)** -- the block exists in the json.h:76-83 preamble and in json-forwards.h; functionally equivalent; hash comparison confirmed the three copies' remaining content fully identical.
 
-## 五、补充说明
+## V. Additional notes
 
-- 手工回移的 decodeDouble 溢出处理（json_reader.cpp:613-627 / :1693-1707）经与 master 逐分支对照，语义等价（C++03 下用 value==0.0 / ==±DBL_MAX 判定替代 master 的 isinf/fpclassify），未发现回移引入的偏差。
-- 回移的 `if (name.length() >= (1U << 30)) throwRuntimeError`（:1503）与 master 一致。
-- 建议优先修复 #1、#2（上游已有现成修法，回移成本低、收益明确）；#3-#10 与 L1-L8 上游均未修，可按自身兼容性政策决定，修时需自行承担与上游分叉的维护成本。任何库代码改动请同步三份副本并跑三个 run_test*.bat。
-- **处置更新（2026-07-31）：** #1、#2（高危，上游已修）已回移完成；#6（asInt64/asUInt64 边界 UB）、#7（Path::make release 野指针）经评估为"真 bug、改动局部、回归风险低"，已修复。#4 曾实现并验证，但因会令已弃用接口对非法输入更宽松、性价比不足而**撤回代码改动**（保留 characterization 测试 `ReaderTest/parseStreamWithFFByte` 盯防，详见二、4）。其余 #3、#5、#8、#9、#10 及 L1-L8 维持不修。当前三份副本单元测试 127/127 全绿。
+- The hand-backported decodeDouble overflow handling (json_reader.cpp:613-627 / :1693-1707) was compared branch-by-branch against master and is semantically equivalent (under C++03, value==0.0 / ==+/-DBL_MAX checks replace master's isinf/fpclassify); no backport-introduced divergence found.
+- The backported `if (name.length() >= (1U << 30)) throwRuntimeError` (:1503) matches master.
+- Recommended priority: fix #1 and #2 (upstream fixes exist; low backport cost, clear benefit); #3-#10 and L1-L8 are unfixed upstream -- decide per your own compatibility policy, bearing the ongoing divergence-maintenance cost. Any library code change must be synced across the three copies and verified with all three run_test*.bat.
+- **Disposition update (2026-07-31):** #1 and #2 (high severity, fixed upstream) are backported; #6 (asInt64/asUInt64 boundary UB) and #7 (Path::make wild pointer in release) were assessed as "real bugs, local changes, low regression risk" and fixed. #4 was implemented and verified, but since it would loosen a deprecated interface on invalid input, it was judged not worth it and the **code change was reverted** (characterization test `ReaderTest/parseStreamWithFFByte` kept as a tripwire; see II.4). The remaining #3, #5, #8, #9, #10 and L1-L8 stay unfixed. Current state: 127/127 unit tests green across the three copies.

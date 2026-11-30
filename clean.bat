@@ -1,7 +1,7 @@
 @echo off
 REM ===========================================================================
-REM  清理测试脚本(run_test*.bat、build_all.bat)产生的临时输出。
-REM  build/ 目录是 CMake 构建目录,不在清理范围内。
+REM  Removes temporary output produced by the test scripts (run_test*.bat, build_all.bat).
+REM  The build/ directory is the CMake build tree; it is not touched.
 REM ===========================================================================
 setlocal
 cd /d "%~dp0"

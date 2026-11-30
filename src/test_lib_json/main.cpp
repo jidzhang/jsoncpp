@@ -1832,7 +1832,7 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, StaticString) {
 
 JSONTEST_FIXTURE_LOCAL(ValueTest, WideString) {
   // https://github.com/open-source-parsers/jsoncpp/issues/756
-  const std::string uni = "\u5f0f\uff0c\u8fdb"; // "式，进"
+  const std::string uni = "\u5f0f\uff0c\u8fdb"; // CJK "shi", fullwidth comma, CJK "jin"
   std::string styled;
   {
     Json::Value v;
@@ -2865,7 +2865,7 @@ JSONTEST_FIXTURE_LOCAL(ReaderTest, streamParseWithNoErrors) {
   checkParse(iss);
 }
 
-// KNOWN QUIRK (#4, intentionally unfixed -- see review-report.md 二、4). The
+// KNOWN QUIRK (#4, intentionally unfixed -- see review-report.md section II.4). The
 // deprecated Reader::parse(std::istream&) slurps the stream with std::getline
 // using static_cast<char>(EOF) == 0xFF as the delimiter, so a 0xFF byte
 // silently truncates the document. This test pins that behavior so any future
@@ -2950,9 +2950,9 @@ JSONTEST_FIXTURE_LOCAL(ReaderTest, strictModeParseNumber) {
 JSONTEST_FIXTURE_LOCAL(ReaderTest, parseChineseWithOneError) {
   checkParse("{ \"pr"
 #if JSONCPP_CXX_STD_11
-             u8"\u4f50\u85e4" // 佐藤
+             u8"\u4f50\u85e4" // "Sato"
 #else
-             "\u4f50\u85e4" // 佐藤
+             "\u4f50\u85e4" // "Sato"
 #endif
              "erty\" :: \"value\" }",
              {{18, 19, "Syntax error: value, object or array expected."}},
@@ -3059,9 +3059,9 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseString) {
     JSONTEST_ASSERT(ok);
     JSONTEST_ASSERT(errs.empty());
 #if JSONCPP_CXX_STD_11
-    JSONTEST_ASSERT_EQUAL(u8"\u8A2a", root[0].asString()); // "訪"
+    JSONTEST_ASSERT_EQUAL(u8"\u8A2a", root[0].asString()); // "visit" (U+8A2A)
 #else
-    JSONTEST_ASSERT_EQUAL("\u8A2a", root[0].asString()); // "訪"
+    JSONTEST_ASSERT_EQUAL("\u8A2a", root[0].asString()); // "visit" (U+8A2A)
 #endif // JSONCPP_CXX_STD_11
   }
   {
