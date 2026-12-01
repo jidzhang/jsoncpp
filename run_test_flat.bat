@@ -6,6 +6,10 @@ REM  resolve; the flattened .cpp use local includes (StdAfx disabled).
 REM ===========================================================================
 setlocal
 call "C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] vcvars64 failed
+  exit /b 1
+)
 cd /d "%~dp0"
 set ROOT=%cd%
 set OUT=%ROOT%\_test_flat
@@ -35,4 +39,6 @@ echo [OK] build done
 
 echo [2/2] running unit tests against flattened src-flat/json/...
 "%OUT%\test_flat.exe"
-echo TEST_EXIT=%errorlevel%
+set TEST_RC=%errorlevel%
+echo TEST_EXIT=%TEST_RC%
+exit /b %TEST_RC%

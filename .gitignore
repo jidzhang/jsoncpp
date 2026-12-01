@@ -50,3 +50,8 @@ jsoncpp_lib_static.dir/
 
 # DS_Store
 .DS_Store
+
+# Local gate artifacts (created by the run_test*.bat scripts)
+/_test*/
+/build-log.txt
+/build-log-incr.txt
