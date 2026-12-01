@@ -5,6 +5,8 @@
 *.in        text
 *.sh        eol=lf
 *.bat       eol=crlf
+*.cmd       eol=crlf
+*.ps1       eol=crlf
 *.vcproj    eol=crlf
 *.vcxproj   eol=crlf
 *.sln       eol=crlf
