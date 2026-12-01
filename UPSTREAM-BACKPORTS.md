@@ -1,0 +1,97 @@
+# Upstream backport ledger
+
+Baseline: upstream tag `00.11.0` (7c186e5, 2020-04-30). Reference: upstream
+`master` at b5ab350 (1.10.0-dev). Every upstream commit since the baseline
+that touches `src/lib_json/` or `include/json/` is listed (78 commits), plus
+the handful of build-system commits that matter for this tree.
+
+Status values:
+
+- **done (2026-07-31)** / **done (2026-11-30)** -- backported, with the test that pins it
+- **equivalent** -- already present locally in a different form
+- **local** -- fixed here, upstream has no fix (permanent fork)
+- **n/a** -- not applicable to this tree (C++11+-only API, build system, refactors
+  of code this tree does not have)
+- **open** -- applicable, not done yet
+
+Re-derive the commit list with:
+
+    git -C <upstream> log --format="%h %s" 7c186e5..b5ab350 -- src/lib_json include/json
+
+## A. Backported
+
+| Upstream | Issue | What it fixes | Status | Regression test |
+|---|---|---|---|---|
+| 6aba23f | #1180 | Oss-Fuzz 21916: heap-buffer-overflow reading the BOM on a <3-byte buffer | done 07-31 | `CharReaderTest/*` (data-driven) |
+| 9be5895 | #1183 | fuzzing bug: single quotes accepted when disallowed | done 07-31 | `ReaderTest/strictModeParseNumber` family |
+| 3c2205c | #1503 | out-of-bounds read in `getLocationLineAndColumn` when the document ends in `\r` | done 07-31 | covered by error-formatting tests |
+| 94aee4f | #1663 | unescaped control characters accepted inside strings | done 07-31 | `CharReaderTest/rejectRawControlCharInString` |
+| 2d55c74 | #1353 | large floats parsed as infinity / subnormals rejected | done 07-31 | `CharReaderTest/numericOverflowHandling` |
+| 1127961 | #1427 | subnormal doubles rejected instead of preserved | done 07-31 | `CharReaderTest/subnormalIsPreserved` |
+| 8661f9e | #1662 | number parsing fails under non-C locales (`imbue(classic)`) | done 07-31 | -- (locale-dependent; manual) |
+| 715735a | #1657 | stack depth limit 1000 -> 256 | done 07-31 | `CharReaderTest/defaultStackLimitIs256` |
+| 54fc4e2 + dca8a24 | #1519 | int/uint edge checks in `asInt/asUInt/...` | done 07-31 (strict form, see review-report #6) | `ValueTest/asInt64UInt64Boundary` |
+| 9409824 | #1246 | `valueToString` precision bug (`fixZerosInTheEnd`) | done 07-31 | `ValueTest/precision` |
+| 034976a | #1397 | `valueToQuotedString` length overload (keys with embedded NUL) | done 07-31 | `StyledWriterTest/embeddedNULInKey`, `StyledStreamWriterTest/embeddedNULInKey` |
+| b3189a0 + 75b360a + e36cff1 | #1187 #1171 | `isprint` is locale-specific | equivalent (local predicate is `< ' ' \|\| >= 0x80`, no `isprint`) | `StreamWriterTest/unicode` |
+| fda274d | #1265 | `Value::resize(n)` left a sparse map behind | done 11-30 | `ValueTest/resizePopulatesAllMissingElements` |
+| 43f3834 | #1611 | `arr[5]=x` stored a sparse array (size/iteration/serialization disagree) | done 11-30 (behaviour change, as upstream 1.10) | `ValueTest/assignBeyondEndPopulatesGapsWithNull` |
+| ed1ab7a | #1288 | `getline(is, doc, (char)EOF)` truncated at 0xFF | done 11-30 | `ReaderStreamTest/parseStreamWithFFByte` |
+| ce757be | #1665 | use-after-free: `begin_`/`end_` pointed into a local `String` after `parse(istream)` returned | done 11-30 | `ReaderStreamTest/parseStreamWithFFByte` |
+| c161f4a | #1178 | `emitUTF8=true` emitted raw C0 control characters | done 11-30 | `StreamWriterTest/escapeControlCharactersWithUTF8` |
+| 30e7528 | #1619 | with `JSON_USE_EXCEPTION=0`, stack overflow called `abort()` from the library | done 11-30 (both readers; the addError form is a local improvement -- upstream Reader just returns false) | compile gate `-DJSON_USE_EXCEPTION=0` |
+| 22c7ec3 | #1500 | comment between a trailing comma and `]` rejected | done 11-30 | `CharReaderTest/parseTrailingCommaWithComment` |
+| 0a9b9d9 | #1502 | `allowComments=false` ignored in several positions; comment consumed as a missing `,` | done 11-30 (`readTokenSkippingComments` refactor) | `CharReaderTest/strictModeRejectsComments`, `CharReaderTest/commentIsNotAComma` |
+| 8519b83 | #1689 | quadratic re-scan of comments after a value (DoS: 400 KB -> 18 s) | done 11-30 (`lastValueHasAComment_` set unconditionally) | -- (perf; output identical by construction) |
+| 19a794d | #1673 | `JSON_HAS_INT64` redefined without `#ifndef` | done 11-30 | header-only |
+| 42e892d | #1378 | `#pragma pack(push, 8)` hardcoded alignment -> push + reset to default | done 11-30 | compiled by every gate (VS2005 x86/x64, gcc 4.7/4.8/12) |
+| fe9663e | -- | `ValueIterator::operator*` / `operator->` were non-const | done 11-30 | compiled by every gate |
+
+## B. Fixed locally, upstream has no fix (permanent forks)
+
+| Item | Defect | Test |
+|---|---|---|
+| review-report #3 | a bare `-` decoded to integer 0 | `ReaderTest/bareMinusIsNotANumber` |
+| review-report #10 | `+5`, `-.5`, `1.`, `1e`, `1e+` accepted (RFC 8259 grammar check `isValidJsonNumber` in `decodeNumber`) | `CharReaderTest/parseNumberRejectsNonJsonGrammar` |
+| review-report #9 | surrogate pair second half not validated; lone low surrogate emitted CESU-8 | `CharReaderTest/parseStringRejectsBadSurrogates` |
+| review-report #6 | `asInt64/asUInt64` boundary assertion used `<=` against a rounded-up double | `ValueTest/asInt64UInt64Boundary` |
+| review-report #7 | `Path::make` dereferenced a wild pointer in release on type mismatch | `ValueTest/pathMakeTypeMismatch` |
+| gcc 4.7 C++11 | `map::emplace` missing in libstdc++ 4.7 -> `insert(value_type(...))` | every gcc 4.7 `-std=c++11` gate cell |
+| test suite portability | `<stdint.h>`, `std::isnan`, `%zu`, C++11-only fixtures outside their gate | `run_test_vs2005.bat`, all `-std=c++98` cells |
+
+## C. Not applicable
+
+| Upstream | Why |
+|---|---|
+| 07a8fe6 | "Drop pre-C++11 alternatives" -- the exact thing this tree exists to keep |
+| 60ccc1f, 9a5bbec, c67034e, 36f94b6 | `std::string_view` / C++17 ABI -- no `string_view` here |
+| 64f54a4, 941802d, ba00447, 7f36cdb, 3d9bf8e, 3aa1192, c04c0c2 | new features (`.members()`, `Json::version()`, `find`/`findType`, `front`/`back`, `ecma404Mode`, `StructuredError`) -- features, not fixes; C++11-only in several cases |
+| c8453d3 | deletes the `nullptr` `Value` ctor -- API break |
+| 54a5432 | deprecation-attribute shuffle for `Reader`/`Writer`; no behaviour change |
+| d4d0721 | nicer assertion messages (needs `valueTypeToString`, a 1.9.8 helper) |
+| d4742c2 | MSAN uninitialised-read in `CZString` copy/move; written against master's prefixed-string storage, which this tree does not have. No MSAN in the support matrix |
+| 07e3d1b, 30170d6, 31754ce, 8214f71 | `SecureAllocator::deallocate` / secure-memory macro naming; only active with `JSONCPP_USING_SECURE_MEMORY=1` (off), and this tree's `SecureAllocator` already compiles on MSVC 8 with `std::memset` |
+| e1a3c64 | `setComment` asserts -- this tree's `setComment` has no asserts |
+| 48d2e10, 30170d6 (C++20 half) | C++20-only optimisations |
+| 755d0a6, 5c003ec, ceae0e3, e36cff1, a1f1613, 8190e06, 1ee39a6, 94a6220, 72db276, c4904b2, 8281fff, 8e9b4e4, 871f0cc, 9059f5c | formatting, typos, docs, version bumps |
+| 483f1c3 | clang-on-Windows STL workaround; clang is not a supported compiler here (the installed clang 18 cannot load the VS 2022 STL) |
+| 215b025, dbd0850, 037752d, 4bcbc6a, 6f6aca1, f459022, 29f9853, 65bb1b1, 09c5ecd, bf0cfa5, cfc1ad7, 3f86349, eab8ebe, 9af09c4 | CMake / Bazel / warning-pragma / include-what-you-use -- this tree builds with its own `CMakeLists.txt` + bat scripts |
+
+## D. Still open
+
+| Upstream | What | Note |
+|---|---|---|
+| 94cda30 | `Comments::set` rearrangement (#1278) | related to review-report L6 (`Comments::has/get` lack bounds checks); small, candidate for the next pass |
+| c9a9762 | "minor fixes for 64 bits" in `json_writer.cpp` | needs a line-by-line look; not classified as security |
+
+Review-report items still unfixed and absent upstream: #5 (embedded NUL in a
+length-bounded buffer ends the document), L1-L8.
+
+## Known accepted divergence
+
+- Leading zeros (`01`) are accepted, as in every jsoncpp release.
+- `Value::operator[]` past the end materializes nulls (upstream 1.10 behaviour).
+- A comment after the root value is swallowed when comments are allowed, so
+  `failIfExtra=true` alone does not report it; it is reported only when
+  comments are disallowed **and** `failIfExtra=true` (strict mode). Same as
+  upstream.

@@ -41,6 +41,7 @@ Note: the config.h section of `dist/json/json.h` lacks the `JSONCPP_CXX_STD_11` 
 - Defect: no check that digits follow the sign. Parsing `[-]`: readNumber gets nothing, the token is "-", decodeNumber skips '-' and the loop body never runs, value=0, decoded=0, parse succeeds.
 - Upstream status: unfixed in master too (existing lenient behavior).
 - Fix approach: before the loop, check `current == token.end_` (no digits) and fall through to decodeDouble (stream-parsing "-" always fails -> reports "is not a number").
+- **Fixed (2026-11-30, local fork):** superseded by the general RFC 8259 number-grammar check in decodeNumber (see #10); `[-]` -> "'-' is not a number". Permanent divergence from upstream. Tests: `CharReaderTest/parseNumberRejectsNonJsonGrammar`, `ReaderTest/bareMinusIsNotANumber`.
 
 ### 4. [Medium] Reader::parse(std::istream&) silently truncates at a 0xFF byte
 
@@ -48,7 +49,8 @@ Note: the config.h section of `dist/json/json.h` lacks the `JSONCPP_CXX_STD_11` 
 - Defect: `std::getline(is, doc, static_cast<char>(EOF))`, and (char)EOF is 0xFF. Any 0xFF byte in the stream is treated as end of input: `"1\xFFgarbage"` -> doc="1" -> parse succeeds, the tail silently ignored. Only affects the deprecated Reader; the modern parseFromStream goes through rdbuf and is unaffected.
 - Upstream status: unfixed in master too.
 - Fix approach: use `OStringStream s; s << is.rdbuf();` (same as parseFromStream).
-- **Disposition (2026-07-31): evaluated, decided not to fix.** Implemented along these lines and the characterization test passed, but testing showed the change alters behavior -- when 0xFF falls inside a string (or comment) and the closing quote comes after it (e.g. `["a\xFFb"]`), the old implementation truncates at getline into an unterminated string -> parse fails; after the change the input is leniently accepted by the old Reader (0xFF bytes kept as-is) -> parse succeeds. I.e. "failure -> success", a loosening direction, affecting only input that is already invalid (contains 0xFF). Given: the interface is deprecated, 0xFF never occurs in valid JSON, and the change would fork from upstream permanently -- not worth it, so the code change was reverted. **The characterization test `ReaderTest/parseStreamWithFFByte` is kept as a tripwire**: it pins the current "0xFF truncation" behavior (`["a\xFFb"]` via stream input gets truncated to `["a` -> parse fails); any future backport of the rdbuf fix or change to the stream-slurping logic trips it and forces a conscious decision; a failing test most likely means #4 was fixed, and this entry must be updated accordingly.
+- **Disposition (2026-07-31): evaluated, decided not to fix.** (Historical; see below.)
+- **Correction and fix (2026-11-30):** the "unfixed upstream" claim above was wrong. Upstream fixed this in `ed1ab7a` (#1288, 2021, `istreambuf_iterator` instead of `getline`) and then in `ce757be` (#1665, 2026) fixed a use-after-free in the same function: the local `String doc` died on return while `begin_`/`end_` kept pointing into it, so `getFormattedErrorMessages()` read freed memory. The original "don't fix" reasoning (avoid a permanent fork) no longer applies -- the fix *is* upstream. Both backported: the stream is read into the member `document_`. `ReaderStreamTest/parseStreamWithFFByte` now pins the fixed behavior (0xFF inside a string is kept, error messages stay valid after parse returns). The reader.h doc for `parse(const char*, const char*)` now states the buffer-lifetime requirement.
 
 ### 5. [Medium] Embedded NULs in length-bounded buffers are treated as end-of-stream, defeating failIfExtra
 
@@ -77,22 +79,25 @@ Note: the config.h section of `dist/json/json.h` lacks the `JSONCPP_CXX_STD_11` 
 
 - Location: `src/lib_json/json_writer.cpp:315-316`
 - Defect: the emitUTF8 branch does `result += *c` for any character unmatched by the switch, so 0x00-0x1F (except \b\f\n\r\t) enters the output verbatim. With `b["emitUTF8"]=true`, writing a string containing `\x01` emits bare control characters that jsoncpp itself cannot read back.
-- Upstream status: unfixed in master too.
+- Upstream status: **fixed in master** -- `c161f4a` (#1178, 2020-05-21). The earlier "unfixed in master" note was wrong.
 - Fix approach: the emitUTF8 branch admits only characters >= 0x20; < 0x20 still goes through `\u00XX`.
+- **Fixed (2026-11-30):** backported; test `StreamWriterTest/escapeControlCharactersWithUTF8`.
 
 ### 9. [Medium-low] The second half of a surrogate pair is not validated as a low surrogate -> wrong code point produced silently
 
 - Location: `src/lib_json/json_reader.cpp:709-713` and `:1789-1793` (OurReader)
 - Defect: `"\uD800\u0041"` decodes to U+10041 instead of erroring; a lone low surrogate `"\uDC00"` goes straight into codePointToUTF8 and emits 3-byte CESU-8 (invalid UTF-8).
-- Upstream status: unfixed in master too.
+- Upstream status: unfixed in master too (verified against b5ab350).
 - Fix approach: validate surrogatePair in [0xDC00,0xDFFF], else addError; a lone low surrogate errors likewise.
+- **Fixed (2026-11-30, local fork):** both readers, all three copies; test `CharReaderTest/parseStringRejectsBadSurrogates`. Permanent divergence from upstream.
 
 ### 10. [Low] Non-JSON numbers like "+5" / "-.5" are accepted
 
 - Location: `src/lib_json/json_reader.cpp:1243-1250` (the '+' branch), and readNumber allows an empty integer part
 - Defect: with default settings, `+5` -> 5 and `-.5` -> -0.5; both violate JSON syntax yet parse successfully. The '+' branch is meant to support +Infinity; its side effect is admitting any leading-'+' number.
-- Upstream status: unfixed in master too.
+- Upstream status: unfixed in master too (verified against b5ab350).
 - Fix approach: admit '+' only when allowSpecialFloats is on and Infinity matches; readNumber requires at least one digit in the integer part, else tokenError.
+- **Fixed (2026-11-30, local fork):** implemented as a single RFC 8259 grammar check (`isValidJsonNumber`) at the top of `decodeNumber` in both readers, which also covers `1.`, `1e`, `1e+`, `--1` and a bare `-` (#3). Leading zeros (`01`) stay tolerated. Note: the pre-existing test `CharReaderTest/parseWithNoErrorsTestingOffsets` relied on `"num" : +123` and was updated to `123`. Permanent divergence from upstream. Test: `CharReaderTest/parseNumberRejectsNonJsonGrammar`.
 
 ## III. Low priority / watch items (confirmed present, not recommended for this round)
 
@@ -121,3 +126,36 @@ Note: the config.h section of `dist/json/json.h` lacks the `JSONCPP_CXX_STD_11` 
 - The backported `if (name.length() >= (1U << 30)) throwRuntimeError` (:1503) matches master.
 - Recommended priority: fix #1 and #2 (upstream fixes exist; low backport cost, clear benefit); #3-#10 and L1-L8 are unfixed upstream -- decide per your own compatibility policy, bearing the ongoing divergence-maintenance cost. Any library code change must be synced across the three copies and verified with all three run_test*.bat.
 - **Disposition update (2026-07-31):** #1 and #2 (high severity, fixed upstream) are backported; #6 (asInt64/asUInt64 boundary UB) and #7 (Path::make wild pointer in release) were assessed as "real bugs, local changes, low regression risk" and fixed. #4 was implemented and verified, but since it would loosen a deprecated interface on invalid input, it was judged not worth it and the **code change was reverted** (characterization test `ReaderTest/parseStreamWithFFByte` kept as a tripwire; see II.4). The remaining #3, #5, #8, #9, #10 and L1-L8 stay unfixed. Current state: 127/127 unit tests green across the three copies.
+- **Disposition update (2026-11-30):** #4 and #8 backported from upstream (the earlier "unfixed upstream" claims were wrong, see the entries); #3, #9, #10 fixed locally and are permanent forks; #5 and L1-L8 remain unfixed. Seven further upstream fixes backported, see section VI. The full upstream gap audit lives in `UPSTREAM-BACKPORTS.md`.
+
+## VI. Backport pass 2026-11-30 (baseline: upstream 00.11.0 tag vs master b5ab350)
+
+Scope: every upstream commit since the 00.11.0 base that touches `src/lib_json` or `include/json` (78 commits) was classified. Full ledger with status per commit: `UPSTREAM-BACKPORTS.md`.
+
+### Upstream fixes backported in this pass
+
+Per-commit ledger (authoritative; 11 rows for this pass, each naming its
+regression test): `UPSTREAM-BACKPORTS.md` section A. Highlights: #1265 resize
+density; #1611 dense `operator[]` (behaviour change like upstream 1.10);
+#1288+#1665 istream parse (0xFF delimiter + use-after-free); #1178 emitUTF8 C0
+controls; #1619 stackLimit error return; #1500/#1502 comment handling;
+#1689 quadratic comment rescan; #1673; #1378; fe9663e.
+Local-only defects fixed in the same pass (not in upstream):
+
+- gcc 4.7.1 could not build the C++11 configuration: `map::emplace` is missing from libstdc++ 4.7. Replaced by `insert(value_type(...))`.
+- The test suite did not compile in C++03 / VS2005: `fuzz.h` included `<stdint.h>` (absent on MSVC 8), `legacyNumericOverflowHandling` used the C++11-gated `ReaderTest` fixture from outside the gate, `czStringMoveAssignNoLeak` used `std::move` ungated, `std::isnan` and `%zu` are not available on MSVC 8. Fixed; the suite is now built and run by `run_test_vs2005.bat` (x86 + x64) and the gcc matrix.
+- `_copies_check.py` had two false positives (adjacent string literals, the relocated `JSONCPP_CXX_STD_11` block in dist); it now exits 0 on the three copies and is a real gate.
+
+### Verification matrix for this pass
+
+| Gate | Result |
+|---|---|
+| `run_test.bat` / `run_test_dist.bat` / `run_test_flat.bat` (VS2019, C++14) | 136/136 each |
+| `run_test_vs2005.bat` (MSVC 8.0, x86 and x86_amd64, C++03) | 3 copies compile; 116/116 each (the C++11-gated tests are skipped; +1 since the 2026-11-30 review moved parseStreamWithFFByte out of the gate) |
+| `run_test_oldgcc.bat` (gcc 4.7.1 / 4.8.1 x86_64, gcc 12.2 i686) | 7 cells: c++98 116/116, c++11 and c++17 136/136 |
+| `JSON_USE_EXCEPTION=0` compile step (`run_test.bat` VS2019/C++14; `run_test_vs2005.bat` MSVC 8/C++03) | library compiles; no runtime test in that configuration |
+| `JSON_USE_EXCEPTION=0` compile step (`run_test.bat` VS2019/C++14; `run_test_vs2005.bat` MSVC 8/C++03) | library compiles; no runtime test in that configuration |
+| `python _copies_check.py` | DIFF_COUNT=0 |
+| `build_all.bat` (CMake, VS2019) | see the commit that lands this pass |
+
+Known remaining divergence from upstream by decision: leading zeros (`01`) are still accepted; `Value::operator[]` past the end now materializes nulls (upstream 1.10 behaviour).
