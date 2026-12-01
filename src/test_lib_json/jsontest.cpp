@@ -268,7 +268,8 @@ bool Runner::runAllTest(bool printSummary) const {
 
   if (failures.empty()) {
     if (printSummary) {
-      printf("All %zu tests passed\n", count);
+      // %lu, not C99 %zu: VS2005's CRT does not know the z length modifier.
+      printf("All %lu tests passed\n", static_cast<unsigned long>(count));
     }
     return true;
   }
@@ -280,8 +281,10 @@ bool Runner::runAllTest(bool printSummary) const {
   if (printSummary) {
     size_t const failedCount = failures.size();
     size_t const passedCount = count - failedCount;
-    printf("%zu/%zu tests passed (%zu failure(s))\n", passedCount, count,
-           failedCount);
+    printf("%lu/%lu tests passed (%lu failure(s))\n",
+           static_cast<unsigned long>(passedCount),
+           static_cast<unsigned long>(count),
+           static_cast<unsigned long>(failedCount));
   }
   return false;
 }

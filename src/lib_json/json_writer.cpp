@@ -314,7 +314,17 @@ static String valueToQuotedStringN(const char* value, unsigned length,
     // sequence from occurring.
     default: {
       if (emitUTF8) {
-        result += *c;
+        // Even in UTF-8 mode, C0 controls (0x00-0x1F) must be escaped:
+        // a raw control byte makes the output invalid JSON that jsoncpp
+        // itself cannot read back (upstream #1178). The short escapes for
+        // \b \f \n \r \t were already handled by the switch above.
+        unsigned codepoint = static_cast<unsigned char>(*c);
+        if (codepoint < 0x20) {
+          result += "\\u";
+          result += toHex16Bit(codepoint);
+        } else {
+          result += *c;
+        }
       } else {
         unsigned int codepoint = utf8ToCodepoint(c, end);
         const unsigned int FIRST_NON_CONTROL_CODEPOINT = 0x20;

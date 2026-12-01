@@ -158,7 +158,11 @@ typedef uint64_t UInt64;
 #endif                // if defined(_MSC_VER)
 typedef Int64 LargestInt;
 typedef UInt64 LargestUInt;
+// Guarded so a consumer that predefines JSON_HAS_INT64 gets no redefinition
+// warning (upstream #1673).
+#ifndef JSON_HAS_INT64
 #define JSON_HAS_INT64
+#endif // ifndef JSON_HAS_INT64
 #endif // if defined(JSON_NO_INT64)
 
 #if JSONCPP_CXX_STD_11

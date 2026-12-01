@@ -14,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <istream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <set>
@@ -102,16 +103,17 @@ bool Reader::parse(const std::string& document, Value& root,
 }
 
 bool Reader::parse(std::istream& is, Value& root, bool collectComments) {
-  // std::istream_iterator<char> begin(is);
-  // std::istream_iterator<char> end;
-  // Those would allow streamed input from a file, if parse() were a
-  // template function.
-
-  // Since String is reference-counted, this at least does not
-  // create an extra copy.
-  String doc;
-  std::getline(is, doc, static_cast<char> EOF);
-  return parse(doc.data(), doc.data() + doc.size(), root, collectComments);
+  // Read the whole stream into the reader's own document_ (upstream #1665):
+  // parse(const char*, const char*) keeps begin_/end_ pointing into the
+  // buffer, and the error-message methods walk them after parse() returns.
+  // A local String would leave those pointers dangling (use-after-free).
+  // istreambuf_iterator instead of getline(is, doc, (char)EOF) also fixes
+  // upstream #1288: 0xFF used to act as a delimiter and silently truncate
+  // the document.
+  document_.assign(std::istreambuf_iterator<char>(is),
+                   std::istreambuf_iterator<char>());
+  return parse(document_.data(), document_.data() + document_.size(), root,
+               collectComments);
 }
 
 bool Reader::parse(const char* beginDoc, const char* endDoc, Value& root,
@@ -134,7 +136,7 @@ bool Reader::parse(const char* beginDoc, const char* endDoc, Value& root,
 
   bool successful = readValue();
   Token token;
-  skipCommentTokens(token);
+  readTokenSkippingComments(token);
   if (collectComments_ && !commentsBefore_.empty())
     root.setComment(commentsBefore_, commentAfter);
   if (features_.strictRoot_) {
@@ -158,11 +160,18 @@ bool Reader::readValue() {
   // These methods execute nodes_.push() just before and nodes_.pop)() just
   // after calling readValue(). parse() executes one nodes_.push(), so > instead
   // of >=.
-  if (nodes_.size() > stackLimit_g)
+  if (nodes_.size() > stackLimit_g) {
+#if JSON_USE_EXCEPTION
     throwRuntimeError("Exceeded stackLimit in readValue().");
-
+#else
+    // throwRuntimeError aborts; report the error instead (upstream #1619).
+    Token bad = {tokenError, current_, current_};
+    return addError("Exceeded stackLimit in readValue().", bad);
+#endif
+  }
   Token token;
-  skipCommentTokens(token);
+
+  readTokenSkippingComments(token);
   bool successful = true;
 
   if (collectComments_ && !commentsBefore_.empty()) {
@@ -230,14 +239,22 @@ bool Reader::readValue() {
   return successful;
 }
 
-void Reader::skipCommentTokens(Token& token) {
+// Reads the next token; when comments are allowed, keeps reading past
+// tokenComment until a significant token (or an error) is found. Every place
+// that used to hand-roll "readToken + while comment" now goes through here.
+// This is what makes allowComments == false actually reject comments
+// (upstream #1502): readToken() yields tokenComment regardless of the flag,
+// so in strict mode this function hands the comment token straight back and
+// every caller rejects it (bad-token-type errors in readObject/readArray,
+// the switch default in readValue).
+bool Reader::readTokenSkippingComments(Token& token) {
+  bool success = readToken(token);
   if (features_.allowComments_) {
-    do {
-      readToken(token);
-    } while (token.type_ == tokenComment);
-  } else {
-    readToken(token);
+    while (success && token.type_ == tokenComment) {
+      success = readToken(token);
+    }
   }
+  return success;
 }
 
 bool Reader::readToken(Token& token) {
@@ -451,12 +468,7 @@ bool Reader::readObject(Token& token) {
   Value init(objectValue);
   currentValue().swapPayload(init);
   currentValue().setOffsetStart(token.start_ - begin_);
-  while (readToken(tokenName)) {
-    bool initialTokenOk = true;
-    while (tokenName.type_ == tokenComment && initialTokenOk)
-      initialTokenOk = readToken(tokenName);
-    if (!initialTokenOk)
-      break;
+  while (readTokenSkippingComments(tokenName)) {
     if (tokenName.type_ == tokenObjectEnd && name.empty()) // empty object
       return true;
     name.clear();
@@ -485,20 +497,13 @@ bool Reader::readObject(Token& token) {
       return recoverFromError(tokenObjectEnd);
 
     Token comma;
-    if (!readToken(comma) ||
-        (comma.type_ != tokenObjectEnd && comma.type_ != tokenArraySeparator &&
-         comma.type_ != tokenComment)) {
+    if (!readTokenSkippingComments(comma) ||
+        (comma.type_ != tokenObjectEnd && comma.type_ != tokenArraySeparator)) {
       return addErrorAndRecover("Missing ',' or '}' in object declaration",
                                 comma, tokenObjectEnd);
     }
-    bool finalizeTokenOk = true;
-    while (comma.type_ == tokenComment && finalizeTokenOk)
-      finalizeTokenOk = readToken(comma);
     if (comma.type_ == tokenObjectEnd)
       return true;
-    if (comma.type_ != tokenArraySeparator)
-      return addErrorAndRecover("Missing ',' or '}' in object declaration",
-                                comma, tokenObjectEnd);
   }
   return addErrorAndRecover("Missing '}' or object member name", tokenName,
                             tokenObjectEnd);
@@ -526,10 +531,7 @@ bool Reader::readArray(Token& token) {
 
     Token currentToken;
     // Accept Comment after last item in the array.
-    ok = readToken(currentToken);
-    while (currentToken.type_ == tokenComment && ok) {
-      ok = readToken(currentToken);
-    }
+    ok = readTokenSkippingComments(currentToken);
     bool badTokenType = (currentToken.type_ != tokenArraySeparator &&
                          currentToken.type_ != tokenArrayEnd);
     if (!ok || badTokenType) {
@@ -552,11 +554,53 @@ bool Reader::decodeNumber(Token& token) {
   return true;
 }
 
+// RFC 8259 number grammar: -? int frac? exp?, where int is at least one
+// digit and frac/exp must contain at least one digit when present. Applied
+// before any numeric conversion because iostream extraction (decodeDouble)
+// happily accepts "+5", "-.5", "1." and "1e", and the integer path used to
+// turn a bare "-" into 0. Leading zeros ("01") are still tolerated, as they
+// always were.
+static const char* skipDigits(const char* p, const char* end) {
+  while (p != end && *p >= '0' && *p <= '9')
+    ++p;
+  return p;
+}
+
+static bool isValidJsonNumber(const char* begin, const char* end) {
+  const char* p = begin;
+  if (p != end && *p == '-')
+    ++p;
+  const char* intStart = p;
+  p = skipDigits(p, end);
+  if (p == intStart)
+    return false;
+  if (p != end && *p == '.') {
+    ++p;
+    const char* fracStart = p;
+    p = skipDigits(p, end);
+    if (p == fracStart)
+      return false;
+  }
+  if (p != end && (*p == 'e' || *p == 'E')) {
+    ++p;
+    if (p != end && (*p == '+' || *p == '-'))
+      ++p;
+    const char* expStart = p;
+    p = skipDigits(p, end);
+    if (p == expStart)
+      return false;
+  }
+  return p == end;
+}
+
 bool Reader::decodeNumber(Token& token, Value& decoded) {
   // Attempts to parse the number as an integer. If the number is
   // larger than the maximum supported value of an integer then
   // we decode the number as a double.
   Location current = token.start_;
+  if (!isValidJsonNumber(token.start_, token.end_))
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
   bool isNegative = *current == '-';
   if (isNegative)
     ++current;
@@ -709,6 +753,13 @@ bool Reader::decodeUnicodeCodePoint(Token& token, Location& current,
     if (*(current++) == '\\' && *(current++) == 'u') {
       unsigned int surrogatePair;
       if (decodeUnicodeEscapeSequence(token, current, end, surrogatePair)) {
+        // The second half must be a low surrogate (U+DC00..U+DFFF). Without
+        // this check "\uD800\u0041" silently produced a wrong code point and
+        // a lone low surrogate was emitted as invalid UTF-8 (CESU-8).
+        if (surrogatePair < 0xDC00 || surrogatePair > 0xDFFF)
+          return addError(
+              "invalid low surrogate in unicode surrogate pair", token,
+              current);
         unicode = 0x10000 + ((unicode & 0x3FF) << 10) + (surrogatePair & 0x3FF);
       } else
         return false;
@@ -716,6 +767,11 @@ bool Reader::decodeUnicodeCodePoint(Token& token, Location& current,
       return addError("expecting another \\u token to begin the second half of "
                       "a unicode surrogate pair",
                       token, current);
+  } else if (unicode >= 0xDC00 && unicode <= 0xDFFF) {
+    // A low surrogate may only follow a high one; on its own it has no code
+    // point and would be emitted as a 3-byte CESU-8 sequence.
+    return addError("unexpected lone low surrogate in unicode escape sequence",
+                    token, current);
   }
   return true;
 }
@@ -998,7 +1054,8 @@ private:
                                 int& column) const;
   String getLocationLineAndColumn(Location location) const;
   void addComment(Location begin, Location end, CommentPlacement placement);
-  void skipCommentTokens(Token& token);
+  bool readTokenSkippingComments(Token& token);
+  void skipCommentTokens();
 
   static String normalizeEOL(Location begin, Location end);
   static bool containsNewLine(Location begin, Location end);
@@ -1059,7 +1116,7 @@ bool OurReader::parse(const char* beginDoc, const char* endDoc, Value& root,
   bool successful = readValue();
   nodes_.pop();
   Token token;
-  skipCommentTokens(token);
+  readTokenSkippingComments(token);
   if (features_.failIfExtra_ && (token.type_ != tokenEndOfStream)) {
     addError("Extra non-whitespace after JSON value.", token);
     return false;
@@ -1084,10 +1141,17 @@ bool OurReader::parse(const char* beginDoc, const char* endDoc, Value& root,
 
 bool OurReader::readValue() {
   //  To preserve the old behaviour we cast size_t to int.
-  if (nodes_.size() > features_.stackLimit_)
+  if (nodes_.size() > features_.stackLimit_) {
+#if JSON_USE_EXCEPTION
     throwRuntimeError("Exceeded stackLimit in readValue().");
+#else
+    // throwRuntimeError aborts; report the error instead (upstream #1619).
+    Token bad = {tokenError, current_, current_};
+    return addError("Exceeded stackLimit in readValue().", bad);
+#endif
+  }
   Token token;
-  skipCommentTokens(token);
+  readTokenSkippingComments(token);
   bool successful = true;
 
   if (collectComments_ && !commentsBefore_.empty()) {
@@ -1174,14 +1238,14 @@ bool OurReader::readValue() {
   return successful;
 }
 
-void OurReader::skipCommentTokens(Token& token) {
+bool OurReader::readTokenSkippingComments(Token& token) {
+  bool success = readToken(token);
   if (features_.allowComments_) {
-    do {
-      readToken(token);
-    } while (token.type_ == tokenComment);
-  } else {
-    readToken(token);
+    while (success && token.type_ == tokenComment) {
+      success = readToken(token);
+    }
   }
+  return success;
 }
 
 bool OurReader::readToken(Token& token) {
@@ -1305,6 +1369,24 @@ void OurReader::skipSpaces() {
   }
 }
 
+// Skip whitespace and any comments, leaving current_ at the next significant
+// character. Consumed comments are recorded (commentsBefore_) so the next
+// value still receives them; if none follows they are simply not attached.
+// This lets callers peek for a delimiter that is preceded by comments (e.g. a
+// ']' after a trailing comma -- see readArray and upstream #1500).
+void OurReader::skipCommentTokens() {
+  skipSpaces();
+  if (!features_.allowComments_)
+    return;
+  while (current_ != end_ && *current_ == '/' && (current_ + 1) != end_ &&
+         (current_[1] == '/' || current_[1] == '*')) {
+    Token comment;
+    if (!readToken(comment))
+      return;
+    skipSpaces();
+  }
+}
+
 void OurReader::skipBom(bool skipBom) {
   // The default behavior is to skip BOM.
   if (skipBom) {
@@ -1350,9 +1432,14 @@ bool OurReader::readComment() {
       if (lastValueEnd_ && !containsNewLine(lastValueEnd_, commentBegin)) {
         if (isCppStyleComment || !cStyleWithEmbeddedNewline) {
           placement = commentAfterOnSameLine;
-          lastValueHasAComment_ = true;
         }
       }
+      // The gap between the last value and this comment only grows as more
+      // comments are consumed, so a later comment can never be on the same
+      // line as that value. Mark it handled so each following comment does
+      // not re-scan the same growing prefix (quadratic parse time on input
+      // with many trailing comments -- upstream #1689).
+      lastValueHasAComment_ = true;
     }
 
     addComment(commentBegin, current_, placement);
@@ -1478,12 +1565,7 @@ bool OurReader::readObject(Token& token) {
   Value init(objectValue);
   currentValue().swapPayload(init);
   currentValue().setOffsetStart(token.start_ - begin_);
-  while (readToken(tokenName)) {
-    bool initialTokenOk = true;
-    while (tokenName.type_ == tokenComment && initialTokenOk)
-      initialTokenOk = readToken(tokenName);
-    if (!initialTokenOk)
-      break;
+  while (readTokenSkippingComments(tokenName)) {
     if (tokenName.type_ == tokenObjectEnd &&
         (name.empty() ||
          features_.allowTrailingCommas_)) // empty object or trailing comma
@@ -1520,20 +1602,13 @@ bool OurReader::readObject(Token& token) {
       return recoverFromError(tokenObjectEnd);
 
     Token comma;
-    if (!readToken(comma) ||
-        (comma.type_ != tokenObjectEnd && comma.type_ != tokenArraySeparator &&
-         comma.type_ != tokenComment)) {
+    if (!readTokenSkippingComments(comma) ||
+        (comma.type_ != tokenObjectEnd && comma.type_ != tokenArraySeparator)) {
       return addErrorAndRecover("Missing ',' or '}' in object declaration",
                                 comma, tokenObjectEnd);
     }
-    bool finalizeTokenOk = true;
-    while (comma.type_ == tokenComment && finalizeTokenOk)
-      finalizeTokenOk = readToken(comma);
     if (comma.type_ == tokenObjectEnd)
       return true;
-    if (comma.type_ != tokenArraySeparator)
-      return addErrorAndRecover("Missing ',' or '}' in object declaration",
-                                comma, tokenObjectEnd);
   }
   return addErrorAndRecover("Missing '}' or object member name", tokenName,
                             tokenObjectEnd);
@@ -1545,7 +1620,10 @@ bool OurReader::readArray(Token& token) {
   currentValue().setOffsetStart(token.start_ - begin_);
   int index = 0;
   for (;;) {
-    skipSpaces();
+    // Skip comments too, so a ']' that follows a trailing comma (or comments
+    // in an otherwise empty array) is recognized rather than mistaken for the
+    // start of another value. See upstream #1500.
+    skipCommentTokens();
     if (current_ != end_ && *current_ == ']' &&
         (index == 0 ||
          (features_.allowTrailingCommas_ &&
@@ -1565,10 +1643,7 @@ bool OurReader::readArray(Token& token) {
 
     Token currentToken;
     // Accept Comment after last item in the array.
-    ok = readToken(currentToken);
-    while (currentToken.type_ == tokenComment && ok) {
-      ok = readToken(currentToken);
-    }
+    ok = readTokenSkippingComments(currentToken);
     bool badTokenType = (currentToken.type_ != tokenArraySeparator &&
                          currentToken.type_ != tokenArrayEnd);
     if (!ok || badTokenType) {
@@ -1596,6 +1671,9 @@ bool OurReader::decodeNumber(Token& token, Value& decoded) {
   // larger than the maximum supported value of an integer then
   // we decode the number as a double.
   Location current = token.start_;
+  if (!isValidJsonNumber(token.start_, token.end_))
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
   const bool isNegative = *current == '-';
   if (isNegative) {
     ++current;
@@ -1789,6 +1867,13 @@ bool OurReader::decodeUnicodeCodePoint(Token& token, Location& current,
     if (*(current++) == '\\' && *(current++) == 'u') {
       unsigned int surrogatePair;
       if (decodeUnicodeEscapeSequence(token, current, end, surrogatePair)) {
+        // The second half must be a low surrogate (U+DC00..U+DFFF). Without
+        // this check "\uD800\u0041" silently produced a wrong code point and
+        // a lone low surrogate was emitted as invalid UTF-8 (CESU-8).
+        if (surrogatePair < 0xDC00 || surrogatePair > 0xDFFF)
+          return addError(
+              "invalid low surrogate in unicode surrogate pair", token,
+              current);
         unicode = 0x10000 + ((unicode & 0x3FF) << 10) + (surrogatePair & 0x3FF);
       } else
         return false;
@@ -1796,6 +1881,11 @@ bool OurReader::decodeUnicodeCodePoint(Token& token, Location& current,
       return addError("expecting another \\u token to begin the second half of "
                       "a unicode surrogate pair",
                       token, current);
+  } else if (unicode >= 0xDC00 && unicode <= 0xDFFF) {
+    // A low surrogate may only follow a high one; on its own it has no code
+    // point and would be emitted as a 3-byte CESU-8 sequence.
+    return addError("unexpected lone low surrogate in unicode escape sequence",
+                    token, current);
   }
   return true;
 }

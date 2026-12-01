@@ -930,9 +930,14 @@ void Value::resize(ArrayIndex newSize) {
   ArrayIndex oldSize = size();
   if (newSize == 0)
     clear();
-  else if (newSize > oldSize)
-    this->operator[](newSize - 1);
-  else {
+  else if (newSize > oldSize) {
+    // Grow densely: every new index must exist in the map, or iteration
+    // visits fewer elements than size() reports (upstream #1265). The
+    // explicit loop mirrors upstream master even though operator[] would
+    // fill the gaps by itself since #1611.
+    for (ArrayIndex i = oldSize; i < newSize; ++i)
+      (*this)[i];
+  } else {
     for (ArrayIndex index = newSize; index < oldSize; ++index) {
       value_.map_->erase(index);
     }
@@ -950,6 +955,15 @@ Value& Value::operator[](ArrayIndex index) {
   ObjectValues::iterator it = value_.map_->lower_bound(key);
   if (it != value_.map_->end() && (*it).first == key)
     return (*it).second;
+
+  // JSON arrays are dense: materialize any gap between the current size and
+  // `index` with null so that size(), iteration, and serialization stay
+  // consistent. Without this, `arr[5] = x` on an empty array stores a single
+  // element while size() reports 6 and serialization emits six
+  // (upstream #1611). resize() grows arrays this same way.
+  for (ArrayIndex i = size(); i < index; ++i)
+    value_.map_->insert(value_.map_->end(),
+                        ObjectValues::value_type(CZString(i), nullSingleton()));
 
   ObjectValues::value_type defaultValue(key, nullSingleton());
   it = value_.map_->insert(it, defaultValue);
@@ -1149,7 +1163,11 @@ Value& Value::append(Value&& value) {
   if (type() == nullValue) {
     *this = Value(arrayValue);
   }
-  return this->value_.map_->emplace(size(), std::move(value)).first->second;
+  // insert() rather than emplace(): libstdc++ 4.7 (an explicitly supported
+  // old compiler) lacks map::emplace even in C++11 mode.
+  return this->value_.map_
+      ->insert(ObjectValues::value_type(size(), std::move(value)))
+      .first->second;
 }
 #else
 Value& Value::append(const Value& value) { return (*this)[size()] = value; }
