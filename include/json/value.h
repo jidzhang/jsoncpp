@@ -49,6 +49,7 @@
 #include <string.h>
 #endif
 
+#include <cstring>
 #include <exception>
 #include <map>
 #include <string>
@@ -165,6 +166,12 @@ private:
   const char* c_str_;
 };
 
+// Defined in json_reader.cpp; forward-declared so Value can grant it access
+// to the internal payload mutators used to build values in place. Kept out of
+// the public API surface (the friend is the only thing that can name it).
+class Reader;
+class OurReader;
+
 /** \brief Represents a <a HREF="http://www.json.org">JSON</a> value.
  *
  * This class is a discriminated union wrapper that can represents a:
@@ -201,6 +208,8 @@ private:
  */
 class JSON_API Value {
   friend class ValueIteratorBase;
+  friend class Reader;
+  friend class OurReader;
 
 public:
   typedef std::vector<String> Members;
@@ -278,20 +287,51 @@ private:
     CZString(char const* str, unsigned length, DuplicationPolicy allocate);
     CZString(CZString const& other);
 #if JSONCPP_CXX_STD_11
-    CZString(CZString&& other);
+    CZString(CZString&& other) JSONCPP_NOEXCEPT;
 #endif
     ~CZString();
     CZString& operator=(const CZString& other);
 #if JSONCPP_CXX_STD_11
-    CZString& operator=(CZString&& other);
+    CZString& operator=(CZString&& other) JSONCPP_NOEXCEPT;
 #endif
-    bool operator<(CZString const& other) const;
-    bool operator==(CZString const& other) const;
-    ArrayIndex index() const;
+    bool operator<(CZString const& other) const {
+      if (!cstr_)
+        return u_.index_ < other.u_.index_;
+      unsigned this_len = this->u_.storage_.length_;
+      unsigned other_len = other.u_.storage_.length_;
+      unsigned min_len = this_len < other_len ? this_len : other_len;
+      if (min_len > 0) {
+        int comp = std::memcmp(this->cstr_, other.cstr_, min_len);
+        if (comp < 0)
+          return true;
+        if (comp > 0)
+          return false;
+      }
+      return (this_len < other_len);
+    }
+    bool operator==(CZString const& other) const {
+      if (!cstr_)
+        return u_.index_ == other.u_.index_;
+      unsigned this_len = this->u_.storage_.length_;
+      unsigned other_len = other.u_.storage_.length_;
+      if (this_len != other_len)
+        return false;
+      if (this_len == 0)
+        return true;
+      return std::memcmp(this->cstr_, other.cstr_, this_len) == 0;
+    }
+    ArrayIndex index() const { return u_.index_; }
     // const char* c_str() const; ///< \deprecated
-    char const* data() const;
-    unsigned length() const;
-    bool isStaticString() const;
+    char const* data() const { return cstr_; }
+    unsigned length() const { return u_.storage_.length_; }
+    bool isStaticString() const { return u_.storage_.policy_ == noDuplication; }
+
+    // Transfers ownership of an already-duplicated buffer with identical bytes
+    // into an inserted map key without changing sort order.
+    void adoptDuplicated(char* owned) const {
+      cstr_ = owned;
+      u_.storage_.policy_ = duplicate;
+    }
 
   private:
     void swap(CZString& other);
@@ -301,11 +341,13 @@ private:
       unsigned length_ : 30; // 1GB max
     };
 
-    char const* cstr_; // actually, a prefixed string, unless policy is noDup
-    union {
+    union StorageUnion {
       ArrayIndex index_;
       StringStorage storage_;
     };
+
+    mutable char const* cstr_; // actually, a prefixed string, unless policy is noDup
+    mutable StorageUnion u_;
   };
 
 public:
@@ -361,7 +403,7 @@ public:
   Value(bool value);
   Value(const Value& other);
 #if JSONCPP_CXX_STD_11
-  Value(Value&& other);
+  Value(Value&& other) JSONCPP_NOEXCEPT;
 #endif
   ~Value();
 
@@ -369,20 +411,20 @@ public:
   /// #swapPayload().
   Value& operator=(const Value& other);
 #if JSONCPP_CXX_STD_11
-  Value& operator=(Value&& other);
+  Value& operator=(Value&& other) JSONCPP_NOEXCEPT;
 #endif
 
   /// Swap everything.
-  void swap(Value& other);
+  void swap(Value& other) JSONCPP_NOEXCEPT;
   /// Swap values but leave comments and source offsets in place.
-  void swapPayload(Value& other);
+  void swapPayload(Value& other) JSONCPP_NOEXCEPT;
 
   /// copy everything.
   void copy(const Value& other);
   /// copy values but leave comments and source offsets in place.
   void copyPayload(const Value& other);
 
-  ValueType type() const;
+  ValueType type() const { return static_cast<ValueType>(bits_.value_type_); }
 
   /// Compare payload only, not comments etc.
   bool operator<(const Value& other) const;
@@ -415,18 +457,20 @@ public:
   double asDouble() const;
   bool asBool() const;
 
-  bool isNull() const;
-  bool isBool() const;
+  bool isNull() const { return type() == nullValue; }
+  bool isBool() const { return type() == booleanValue; }
   bool isInt() const;
   bool isInt64() const;
   bool isUInt() const;
   bool isUInt64() const;
   bool isIntegral() const;
-  bool isDouble() const;
-  bool isNumeric() const;
-  bool isString() const;
-  bool isArray() const;
-  bool isObject() const;
+  bool isDouble() const {
+    return type() == intValue || type() == uintValue || type() == realValue;
+  }
+  bool isNumeric() const { return isDouble(); }
+  bool isString() const { return type() == stringValue; }
+  bool isArray() const { return type() == arrayValue; }
+  bool isObject() const { return type() == objectValue; }
 
   /// The `as<T>` and `is<T>` member function templates and specializations.
   template <typename T> T as() const JSONCPP_TEMPLATE_DELETE;
@@ -445,7 +489,7 @@ public:
 #if defined(_MSC_VER) && _MSC_VER >= 1900
   JSONCPP_OP_EXPLICIT
 #endif
-  operator bool() const;
+  operator bool() const { return !isNull(); }
 
   /// Remove all object members and array elements.
   /// \pre type() is arrayValue, objectValue, or nullValue
@@ -595,7 +639,9 @@ public:
   void setComment(const char* comment, size_t len, CommentPlacement placement);
   /// Comments must be //... or /* ... */
   void setComment(const String& comment, CommentPlacement placement);
-  bool hasComment(CommentPlacement placement) const;
+  bool hasComment(CommentPlacement placement) const {
+    return comments_.has(placement);
+  }
   /// Include delimiters and embedded newlines.
   String getComment(CommentPlacement placement) const;
 
@@ -609,10 +655,10 @@ public:
 
   // Accessors for the [start, limit) range of bytes within the JSON text from
   // which this value was parsed, if any.
-  void setOffsetStart(ptrdiff_t start);
-  void setOffsetLimit(ptrdiff_t limit);
-  ptrdiff_t getOffsetStart() const;
-  ptrdiff_t getOffsetLimit() const;
+  void setOffsetStart(ptrdiff_t start) { start_ = start; }
+  void setOffsetLimit(ptrdiff_t limit) { limit_ = limit; }
+  ptrdiff_t getOffsetStart() const { return start_; }
+  ptrdiff_t getOffsetLimit() const { return limit_; }
 
 private:
   void setType(ValueType v) {
@@ -625,6 +671,18 @@ private:
   void dupPayload(const Value& other);
   void releasePayload();
   void dupMeta(const Value& other);
+
+  // Fast internal payload mutators used by Reader/OurReader.
+  void setPayloadNull();
+  void setPayloadBool(bool v);
+  void setPayloadInt(LargestInt v);
+  void setPayloadUInt(LargestUInt v);
+  void setPayloadDouble(double v);
+  void setPayloadString(const char* begin, unsigned len);
+  void setPayloadObject();
+  void setPayloadArray();
+  Value& appendArrayElement(ArrayIndex index);
+  Value* demandObjectMember(char const* key, char const* end, bool rejectDup);
 
   Value& resolveReference(const char* key);
   Value& resolveReference(const char* key, const char* end);
@@ -656,15 +714,48 @@ private:
 
   class Comments {
   public:
-    Comments() {}
+    Comments() : ptr_(JSONCPP_NULL) {}
     Comments(const Comments& that);
+#if JSONCPP_CXX_STD_11
+    Comments(Comments&& that) JSONCPP_NOEXCEPT : ptr_(that.ptr_) {
+      that.ptr_ = JSONCPP_NULL;
+    }
+#endif
+    ~Comments() { delete[] ptr_; }
     Comments& operator=(const Comments& that);
-    bool has(CommentPlacement slot) const;
+#if JSONCPP_CXX_STD_11
+    Comments& operator=(Comments&& that) JSONCPP_NOEXCEPT {
+      if (this != &that) {
+        delete[] ptr_;
+        ptr_ = that.ptr_;
+        that.ptr_ = JSONCPP_NULL;
+      }
+      return *this;
+    }
+#endif
+    void swap(Comments& other) JSONCPP_NOEXCEPT {
+      String* tmp = ptr_;
+      ptr_ = other.ptr_;
+      other.ptr_ = tmp;
+    }
+    void clear() {
+      if (ptr_) {
+        delete[] ptr_;
+        ptr_ = JSONCPP_NULL;
+      }
+    }
+    bool hasAny() const { return ptr_ != JSONCPP_NULL; }
+    bool has(CommentPlacement slot) const {
+      return ptr_ != JSONCPP_NULL &&
+             static_cast<unsigned>(slot) <
+                 static_cast<unsigned>(numberOfCommentPlacement) &&
+             !ptr_[slot].empty();
+    }
     String get(CommentPlacement slot) const;
-    void set(CommentPlacement slot, String s);
+    void set(CommentPlacement slot, const char* comment, size_t len);
 
   private:
-    String ptr_[numberOfCommentPlacement];
+    String* ptr_;
   };
   Comments comments_;
 
@@ -796,11 +887,22 @@ public:
   /// \deprecated This cannot be used for UTF-8 strings, since there can be
   /// embedded nulls.
   JSONCPP_DEPRECATED("Use `key = name();` instead.")
-  char const* memberName() const;
+  char const* memberName() const {
+    const char* cname = (*current_).first.data();
+    return cname ? cname : "";
+  }
   /// Return the member name of the referenced Value, or NULL if it is not an
   /// objectValue.
   /// \note Better version than memberName(). Allows embedded nulls.
-  char const* memberName(char const** end) const;
+  char const* memberName(char const** end) const {
+    const char* cname = (*current_).first.data();
+    if (!cname) {
+      *end = JSONCPP_NULL;
+      return JSONCPP_NULL;
+    }
+    *end = cname + (*current_).first.length();
+    return cname;
+  }
 
 protected:
   /*! Internal utility functions to assist with implementing
@@ -809,18 +911,26 @@ protected:
    *   current_ member variable in a way that can often be
    *   optimized away by the compiler.
    */
-  const Value& deref() const;
-  Value& deref();
+  const Value& deref() const { return current_->second; }
+  Value& deref() { return current_->second; }
 
-  void increment();
+  void increment() { ++current_; }
 
-  void decrement();
+  void decrement() { --current_; }
 
   difference_type computeDistance(const SelfType& other) const;
 
-  bool isEqual(const SelfType& other) const;
+  bool isEqual(const SelfType& other) const {
+    if (isNull_) {
+      return other.isNull_;
+    }
+    return current_ == other.current_;
+  }
 
-  void copy(const SelfType& other);
+  void copy(const SelfType& other) {
+    current_ = other.current_;
+    isNull_ = other.isNull_;
+  }
 
 private:
   Value::ObjectValues::iterator current_;

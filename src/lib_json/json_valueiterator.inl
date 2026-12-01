@@ -21,13 +21,6 @@ ValueIteratorBase::ValueIteratorBase(
     const Value::ObjectValues::iterator& current)
     : current_(current), isNull_(false) {}
 
-Value& ValueIteratorBase::deref() { return current_->second; }
-const Value& ValueIteratorBase::deref() const { return current_->second; }
-
-void ValueIteratorBase::increment() { ++current_; }
-
-void ValueIteratorBase::decrement() { --current_; }
-
 ValueIteratorBase::difference_type
 ValueIteratorBase::computeDistance(const SelfType& other) const {
   // Iterator for null value are initialized using the default
@@ -52,20 +45,8 @@ ValueIteratorBase::computeDistance(const SelfType& other) const {
   return myDistance;
 }
 
-bool ValueIteratorBase::isEqual(const SelfType& other) const {
-  if (isNull_) {
-    return other.isNull_;
-  }
-  return current_ == other.current_;
-}
-
-void ValueIteratorBase::copy(const SelfType& other) {
-  current_ = other.current_;
-  isNull_ = other.isNull_;
-}
-
 Value ValueIteratorBase::key() const {
-  const Value::CZString czstring = (*current_).first;
+  const Value::CZString& czstring = (*current_).first;
   if (czstring.data()) {
     if (czstring.isStaticString())
       return Value(StaticString(czstring.data()));
@@ -75,7 +56,7 @@ Value ValueIteratorBase::key() const {
 }
 
 UInt ValueIteratorBase::index() const {
-  const Value::CZString czstring = (*current_).first;
+  const Value::CZString& czstring = (*current_).first;
   if (!czstring.data())
     return czstring.index();
   return Value::UInt(-1);
@@ -88,21 +69,6 @@ String ValueIteratorBase::name() const {
   if (!keey)
     return String();
   return String(keey, end);
-}
-
-char const* ValueIteratorBase::memberName() const {
-  const char* cname = (*current_).first.data();
-  return cname ? cname : "";
-}
-
-char const* ValueIteratorBase::memberName(char const** end) const {
-  const char* cname = (*current_).first.data();
-  if (!cname) {
-    *end = JSONCPP_NULL;
-    return JSONCPP_NULL;
-  }
-  *end = cname + (*current_).first.length();
-  return cname;
 }
 
 // //////////////////////////////////////////////////////////////////

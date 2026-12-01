@@ -11,6 +11,9 @@
 #include <json/value.h>
 #endif // if !defined(JSON_IS_AMALGAMATION)
 #include <cassert>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <istream>
@@ -18,8 +21,8 @@
 #include <limits>
 #include <memory>
 #include <set>
-#include <sstream>
 #include <utility>
+#include <vector>
 
 #include <cstdio>
 #if __cplusplus >= 201103L
@@ -79,6 +82,19 @@ bool Reader::containsNewLine(Reader::Location begin, Reader::Location end) {
     if (*begin == '\n' || *begin == '\r')
       return true;
   return false;
+}
+
+/** True if [begin, end) contains no byte that the string decoder must
+ * transform: no backslash, no quote, and no C0 control byte. Such a raw span
+ * can be copied straight into a Value without building a temporary String.
+ */
+static bool isPlainJsonString(const char* begin, const char* end) {
+  for (const char* p = begin; p != end; ++p) {
+    unsigned char const uc = static_cast<unsigned char>(*p);
+    if (uc == '\\' || uc == '"' || uc < 0x20)
+      return false;
+  }
+  return true;
 }
 
 // Class Reader
@@ -195,22 +211,22 @@ bool Reader::readValue() {
     successful = decodeString(token);
     break;
   case tokenTrue: {
-    Value v(true);
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadBool(true);
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenFalse: {
-    Value v(false);
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadBool(false);
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenNull: {
-    Value v;
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadNull();
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenArraySeparator:
   case tokenObjectEnd:
@@ -219,10 +235,10 @@ bool Reader::readValue() {
       // "Un-read" the current token and mark the current value as a null
       // token.
       current_--;
-      Value v;
-      currentValue().swapPayload(v);
-      currentValue().setOffsetStart(current_ - begin_ - 1);
-      currentValue().setOffsetLimit(current_ - begin_);
+      Value& cur = currentValue();
+      cur.setPayloadNull();
+      cur.setOffsetStart(current_ - begin_ - 1);
+      cur.setOffsetLimit(current_ - begin_);
       break;
     } // Else, fall through...
   default:
@@ -329,13 +345,16 @@ bool Reader::readToken(Token& token) {
 }
 
 void Reader::skipSpaces() {
-  while (current_ != end_) {
-    Char c = *current_;
+  Location p = current_;
+  Location const end = end_;
+  while (p != end) {
+    Char c = *p;
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
-      ++current_;
+      ++p;
     else
       break;
   }
+  current_ = p;
 }
 
 bool Reader::match(const Char* pattern, int patternLength) {
@@ -430,56 +449,80 @@ bool Reader::readCppStyleComment() {
 
 void Reader::readNumber() {
   Location p = current_;
+  Location const end = end_;
+  Location cur = p;
   char c = '0'; // stopgap for already consumed character
   // integral part
   while (c >= '0' && c <= '9')
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
   // fractional part
   if (c == '.') {
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
     while (c >= '0' && c <= '9')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
   }
   // exponential part
   if (c == 'e' || c == 'E') {
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
     if (c == '+' || c == '-')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
     while (c >= '0' && c <= '9')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
   }
+  current_ = cur;
 }
 
 bool Reader::readString() {
+  Location p = current_;
+  Location const end = end_;
   Char c = '\0';
-  while (current_ != end_) {
-    c = getNextChar();
-    if (c == '\\')
-      getNextChar();
-    else if (c == '"')
+  while (p != end) {
+    c = *p++;
+    if (c == '\\') {
+      if (p != end)
+        ++p;
+    } else if (c == '"') {
       break;
+    }
   }
+  current_ = p;
   return c == '"';
 }
 
 bool Reader::readObject(Token& token) {
   Token tokenName;
   String name;
-  Value init(objectValue);
-  currentValue().swapPayload(init);
-  currentValue().setOffsetStart(token.start_ - begin_);
+  bool firstMember = true;
+  Value& obj = currentValue();
+  obj.setPayloadObject();
+  obj.setOffsetStart(token.start_ - begin_);
   while (readTokenSkippingComments(tokenName)) {
-    if (tokenName.type_ == tokenObjectEnd && name.empty()) // empty object
+    if (tokenName.type_ == tokenObjectEnd && firstMember) // empty object
       return true;
-    name.clear();
+    firstMember = false;
+    Location keyBegin = JSONCPP_NULL;
+    Location keyEnd = JSONCPP_NULL;
     if (tokenName.type_ == tokenString) {
-      if (!decodeString(tokenName, name))
-        return recoverFromError(tokenObjectEnd);
+      // Fast path when key contains no escapes, quotes, or control chars.
+      Location const rawBegin = tokenName.start_ + 1;
+      Location const rawEnd = tokenName.end_ - 1;
+      if (isPlainJsonString(rawBegin, rawEnd)) {
+        keyBegin = rawBegin;
+        keyEnd = rawEnd;
+      } else {
+        name.clear();
+        if (!decodeString(tokenName, name))
+          return recoverFromError(tokenObjectEnd);
+        keyBegin = name.data();
+        keyEnd = keyBegin + name.size();
+      }
     } else if (tokenName.type_ == tokenNumber && features_.allowNumericKeys_) {
       Value numberName;
       if (!decodeNumber(tokenName, numberName))
         return recoverFromError(tokenObjectEnd);
       name = numberName.asString();
+      keyBegin = name.data();
+      keyEnd = keyBegin + name.size();
     } else {
       break;
     }
@@ -489,8 +532,8 @@ bool Reader::readObject(Token& token) {
       return addErrorAndRecover("Missing ':' after object member name", colon,
                                 tokenObjectEnd);
     }
-    Value& value = currentValue()[name];
-    nodes_.push(&value);
+    Value* value = obj.demandObjectMember(keyBegin, keyEnd, false);
+    nodes_.push(value);
     bool ok = readValue();
     nodes_.pop();
     if (!ok) // error already set
@@ -510,9 +553,9 @@ bool Reader::readObject(Token& token) {
 }
 
 bool Reader::readArray(Token& token) {
-  Value init(arrayValue);
-  currentValue().swapPayload(init);
-  currentValue().setOffsetStart(token.start_ - begin_);
+  Value& arr = currentValue();
+  arr.setPayloadArray();
+  arr.setOffsetStart(token.start_ - begin_);
   skipSpaces();
   if (current_ != end_ && *current_ == ']') // empty array
   {
@@ -520,9 +563,9 @@ bool Reader::readArray(Token& token) {
     readToken(endArray);
     return true;
   }
-  int index = 0;
+  ArrayIndex index = 0;
   for (;;) {
-    Value& value = currentValue()[index++];
+    Value& value = arr.appendArrayElement(index++);
     nodes_.push(&value);
     bool ok = readValue();
     nodes_.pop();
@@ -545,21 +588,19 @@ bool Reader::readArray(Token& token) {
 }
 
 bool Reader::decodeNumber(Token& token) {
-  Value decoded;
-  if (!decodeNumber(token, decoded))
+  Value& cur = currentValue();
+  if (!decodeNumber(token, cur))
     return false;
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
 // RFC 8259 number grammar: -? int frac? exp?, where int is at least one
 // digit and frac/exp must contain at least one digit when present. Applied
-// before any numeric conversion because iostream extraction (decodeDouble)
-// happily accepts "+5", "-.5", "1." and "1e", and the integer path used to
-// turn a bare "-" into 0. Leading zeros ("01") are still tolerated, as they
-// always were.
+// before any numeric conversion because iostream/strtod accept non-JSON forms
+// like "+5", "-.5", "1." and "1e", and the integer path used to turn a bare
+// "-" into 0. Leading zeros ("01") are still tolerated, as they always were.
 static const char* skipDigits(const char* p, const char* end) {
   while (p != end && *p >= '0' && *p <= '9')
     ++p;
@@ -593,19 +634,198 @@ static bool isValidJsonNumber(const char* begin, const char* end) {
   return p == end;
 }
 
+// The zero-allocation exact fast path below needs two things this fork cannot
+// assume on every supported target:
+//  (a) a 64-bit accumulator. With JSON_NO_INT64, LargestUInt is 32 bits and
+//      accumulating 10-15 significant digits would wrap silently.
+//  (b) single-operation round-trip arithmetic. Under x87 excess precision
+//      (__FLT_EVAL_METHOD__ == 2, e.g. MinGW i686 without -msse2
+//      -mfpmath=sse) `mantissa * 10^k` is evaluated in an 80-bit register and
+//      rounded twice on store, which can be 1 ULP off the correctly rounded
+//      result. This is measurable: ~1 in 6000 literals with 13-15
+//      significant digits.
+// When either condition fails the code always uses the strtod fallback.
+#if defined(JSON_HAS_INT64) &&                                                 \
+    (!defined(__FLT_EVAL_METHOD__) || __FLT_EVAL_METHOD__ == 0)
+#define JSONCPP_FAST_DOUBLE_PARSE 1
+#else
+#define JSONCPP_FAST_DOUBLE_PARSE 0
+#endif
+
+// Zero-allocation fast path for exact IEEE-754 double parsing (<= 15
+// significant digits and |exp10| <= 22, where both mantissa and 10^|exp10| are
+// exact doubles so a single multiply/divide is correctly rounded to 0 ULP).
+// Falls back to stack-buffered strtod for edge cases.
+// Caller guarantees [begin, end) satisfies isValidJsonNumber().
+static bool parseJsonDouble(const char* begin, const char* end, double& out) {
+#if JSONCPP_FAST_DOUBLE_PARSE
+  static const double kPow10[23] = {
+      1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+  const char* p = begin;
+  bool negative = false;
+  if (p != end && *p == '-') {
+    negative = true;
+    ++p;
+  }
+
+  // Exact fast path: accumulate significant digits into a 64-bit integer.
+  // Value = mantissa * 10^(intSigLen - sigDigits + parsedExp).
+  Value::LargestUInt mantissa = 0;
+  int sigDigits = 0;
+  int trailingZeros = 0;
+  int intSigLen = 0;
+  bool nonZero = false;
+  bool exactFast = true;
+
+  while (p != end && *p >= '0' && *p <= '9') {
+    unsigned int d = static_cast<unsigned int>(*p++ - '0');
+    if (nonZero) {
+      ++intSigLen;
+      if (d == 0) {
+        ++trailingZeros;
+      } else if (exactFast) {
+        if (sigDigits + trailingZeros + 1 <= 15) {
+          while (trailingZeros > 0) {
+            mantissa *= 10;
+            ++sigDigits;
+            --trailingZeros;
+          }
+          mantissa = mantissa * 10 + d;
+          ++sigDigits;
+        } else {
+          exactFast = false;
+        }
+      }
+    } else if (d != 0) {
+      nonZero = true;
+      intSigLen = 1;
+      mantissa = d;
+      sigDigits = 1;
+    }
+  }
+
+  if (p != end && *p == '.') {
+    ++p;
+    while (p != end && *p >= '0' && *p <= '9') {
+      unsigned int d = static_cast<unsigned int>(*p++ - '0');
+      if (nonZero) {
+        if (d == 0) {
+          ++trailingZeros;
+        } else if (exactFast) {
+          if (sigDigits + trailingZeros + 1 <= 15) {
+            while (trailingZeros > 0) {
+              mantissa *= 10;
+              ++sigDigits;
+              --trailingZeros;
+            }
+            mantissa = mantissa * 10 + d;
+            ++sigDigits;
+          } else {
+            exactFast = false;
+          }
+        }
+      } else if (d != 0) {
+        nonZero = true;
+        mantissa = d;
+        sigDigits = 1;
+      } else {
+        --intSigLen;
+      }
+    }
+  }
+
+  int parsedExp = 0;
+  if (p != end && (*p == 'e' || *p == 'E')) {
+    ++p;
+    bool expNeg = false;
+    if (p != end && (*p == '+' || *p == '-')) {
+      expNeg = (*p == '-');
+      ++p;
+    }
+    while (p != end && *p >= '0' && *p <= '9') {
+      if (parsedExp < 10000)
+        parsedExp = parsedExp * 10 + (*p - '0');
+      ++p;
+    }
+    if (expNeg)
+      parsedExp = -parsedExp;
+  }
+
+  if (!nonZero) {
+    out = negative ? -0.0 : 0.0;
+    return true;
+  }
+
+  if (exactFast) {
+    int const exp10 = intSigLen - sigDigits + parsedExp;
+    if (exp10 >= -22 && exp10 <= 22) {
+      double d = static_cast<double>(mantissa);
+      if (exp10 > 0)
+        d *= kPow10[exp10];
+      else if (exp10 < 0)
+        d /= kPow10[-exp10];
+      out = negative ? -d : d;
+      return true;
+    }
+  }
+#endif // JSONCPP_FAST_DOUBLE_PARSE
+
+  // Fallback: stack-buffered strtod. JSON numbers always use '.', so it is
+  // rewritten to the current locale's decimal point first. This is the same
+  // rewrite the non-MSVC branch always used; `_strtod_l` is deliberately not
+  // used here because a namespace-scope locale object with a destructor makes
+  // parses from other translation units' static destructors undefined, while
+  // a lazily created one is not thread-safe on VS2005 / gcc 4.x.
+  size_t const len = static_cast<size_t>(end - begin);
+  char stackBuf[128];
+  String heapBuf;
+  char* buf = stackBuf;
+  if (len >= sizeof(stackBuf)) {
+    heapBuf.resize(len + 1);
+    buf = &heapBuf[0];
+  }
+  std::memcpy(buf, begin, len);
+  buf[len] = '\0';
+  fixNumericLocaleInput(buf, buf + len);
+
+  char* endPtr = JSONCPP_NULL;
+  errno = 0;
+  double value = std::strtod(buf, &endPtr);
+  if (endPtr != buf + len)
+    return false;
+  if (errno == ERANGE) {
+    if (value == HUGE_VAL) {
+      value = std::numeric_limits<double>::infinity();
+    } else if (value == -HUGE_VAL) {
+      value = -std::numeric_limits<double>::infinity();
+    } else if (value == 0.0) {
+      // Total underflow to zero (e.g. "1e-999") is rejected, as the iostream
+      // path always did on MSVC and as upstream master does. Before this
+      // rewrite libstdc++ silently accepted it as 0.0, so the old behavior was
+      // platform dependent; this makes it uniform.
+      return false;
+    }
+  }
+  out = value;
+  return true;
+}
+
 bool Reader::decodeNumber(Token& token, Value& decoded) {
-  // Attempts to parse the number as an integer. If the number is
-  // larger than the maximum supported value of an integer then
-  // we decode the number as a double.
+  // Attempts to parse the number as an integer in a single pass. If it
+  // contains fractional/exponent parts or exceeds integer range, validate and
+  // decode as double.
   Location current = token.start_;
-  if (!isValidJsonNumber(token.start_, token.end_))
+  if (current == token.end_)
     return addError(
         "'" + String(token.start_, token.end_) + "' is not a number.", token);
   bool isNegative = *current == '-';
   if (isNegative)
     ++current;
-  // TODO: Help the compiler do the div and mod at compile time or get rid of
-  // them.
+  if (current == token.end_ || *current < '0' || *current > '9')
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
   Value::LargestUInt maxIntegerValue =
       isNegative ? Value::LargestUInt(Value::maxLargestInt) + 1
                  : Value::maxLargestUInt;
@@ -613,74 +833,73 @@ bool Reader::decodeNumber(Token& token, Value& decoded) {
   Value::LargestUInt value = 0;
   while (current < token.end_) {
     Char c = *current++;
-    if (c < '0' || c > '9')
+    if (c < '0' || c > '9') {
+      if (!isValidJsonNumber(token.start_, token.end_))
+        return addError(
+            "'" + String(token.start_, token.end_) + "' is not a number.",
+            token);
       return decodeDouble(token, decoded);
+    }
     Value::UInt digit(static_cast<Value::UInt>(c - '0'));
     if (value >= threshold) {
-      // We've hit or exceeded the max value divided by 10 (rounded down). If
-      // a) we've only just touched the limit, b) this is the last digit, and
-      // c) it's small enough to fit in that rounding delta, we're okay.
-      // Otherwise treat this number as a double to avoid overflow.
       if (value > threshold || current != token.end_ ||
           digit > maxIntegerValue % 10) {
+        if (!isValidJsonNumber(token.start_, token.end_))
+          return addError(
+              "'" + String(token.start_, token.end_) + "' is not a number.",
+              token);
         return decodeDouble(token, decoded);
       }
     }
     value = value * 10 + digit;
   }
   if (isNegative && value == maxIntegerValue)
-    decoded = Value::minLargestInt;
+    decoded.setPayloadInt(Value::minLargestInt);
   else if (isNegative)
-    decoded = -Value::LargestInt(value);
+    decoded.setPayloadInt(-Value::LargestInt(value));
   else if (value <= Value::LargestUInt(Value::maxInt))
-    decoded = Value::LargestInt(value);
+    decoded.setPayloadInt(Value::LargestInt(value));
   else
-    decoded = value;
+    decoded.setPayloadUInt(value);
   return true;
 }
 
 bool Reader::decodeDouble(Token& token) {
-  Value decoded;
-  if (!decodeDouble(token, decoded))
+  Value& cur = currentValue();
+  if (!decodeDouble(token, cur))
     return false;
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
 bool Reader::decodeDouble(Token& token, Value& decoded) {
-  double value = 0;
-  String buffer(token.start_, token.end_);
-  IStringStream is(buffer);
-  is.imbue(std::locale::classic());
-  if (!(is >> value)) {
-    // operator>> sets failbit in three cases that must be distinguished:
-    //  (1) overflow            -> value clamped to +/-DBL_MAX -> yield +/-inf
-    //                               (aligned with upstream master, issue #1427);
-    //  (2) subnormal/underflow -> value holds the correctly-rounded result;
-    //                               keep it so subnormals round-trip;
-    //  (3) malformed ("0e","0e+",non-number) -> value stays 0.0 -> reject.
-    if (value == 0.0)
-      return addError(
-          "'" + String(token.start_, token.end_) + "' is not a number.", token);
-    if (value == (std::numeric_limits<double>::max)())
-      value = std::numeric_limits<double>::infinity();
-    else if (value == -(std::numeric_limits<double>::max)())
-      value = -std::numeric_limits<double>::infinity();
+  double value = 0.0;
+  if (!parseJsonDouble(token.start_, token.end_, value)) {
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
   }
-  decoded = value;
+  decoded.setPayloadDouble(value);
   return true;
 }
 
 bool Reader::decodeString(Token& token) {
+  Location const rawBegin = token.start_ + 1;
+  Location const rawEnd = token.end_ - 1;
+  Value& cur = currentValue();
+  if (isPlainJsonString(rawBegin, rawEnd)) {
+    cur.setPayloadString(rawBegin, static_cast<unsigned>(rawEnd - rawBegin));
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
+    return true;
+  }
   String decoded_string;
   if (!decodeString(token, decoded_string))
     return false;
-  Value decoded(decoded_string);
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setPayloadString(decoded_string.data(),
+                       static_cast<unsigned>(decoded_string.size()));
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
@@ -688,11 +907,17 @@ bool Reader::decodeString(Token& token, String& decoded) {
   decoded.reserve(static_cast<size_t>(token.end_ - token.start_ - 2));
   Location current = token.start_ + 1; // skip '"'
   Location end = token.end_ - 1;       // do not include '"'
+  Location chunkStart = current;
   while (current != end) {
     Char c = *current++;
-    if (c == '"')
-      break;
+    if (c == '"') {
+      if (current - 1 > chunkStart)
+        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+      return true;
+    }
     if (c == '\\') {
+      if (current - 1 > chunkStart)
+        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
       if (current == end)
         return addError("Empty escape sequence in string", token, current);
       Char escape = *current++;
@@ -725,17 +950,18 @@ bool Reader::decodeString(Token& token, String& decoded) {
         unsigned int unicode;
         if (!decodeUnicodeCodePoint(token, current, end, unicode))
           return false;
-        decoded += codePointToUTF8(unicode);
+        appendCodePointToUTF8(decoded, unicode);
       } break;
       default:
         return addError("Bad escape sequence in string", token, current);
       }
-    } else {
-      if (static_cast<unsigned char>(c) < 0x20)
-        return addError("Control character in string", token, current - 1);
-      decoded += c;
+      chunkStart = current;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      return addError("Control character in string", token, current - 1);
     }
   }
+  if (current > chunkStart)
+    decoded.append(chunkStart, static_cast<size_t>(current - chunkStart));
   return true;
 }
 
@@ -978,6 +1204,7 @@ public:
              bool collectComments = true);
   String getFormattedErrorMessages() const;
   std::vector<StructuredError> getStructuredErrors() const;
+  bool good() const { return errors_.empty(); }
 
 private:
   OurReader(OurReader const&);      // no impl
@@ -1005,9 +1232,14 @@ private:
 
   class Token {
   public:
+    Token() : type_(tokenError), start_(JSONCPP_NULL), end_(JSONCPP_NULL),
+              hasEscape_(false) {}
     TokenType type_;
     Location start_;
     Location end_;
+    // Set by readString()/readStringSingleQuote(): the raw token body needs
+    // escape processing, so the caller must not copy it verbatim.
+    bool hasEscape_;
   };
 
   class ErrorInfo {
@@ -1026,8 +1258,8 @@ private:
   bool readComment();
   bool readCStyleComment(bool* containsNewLineResult);
   bool readCppStyleComment();
-  bool readString();
-  bool readStringSingleQuote();
+  bool readString(Token& token);
+  bool readStringSingleQuote(Token& token);
   bool readNumber(bool checkInf);
   bool readValue();
   bool readObject(Token& token);
@@ -1060,11 +1292,10 @@ private:
   static String normalizeEOL(Location begin, Location end);
   static bool containsNewLine(Location begin, Location end);
 
-  typedef std::stack<Value*> Nodes;
+  typedef std::vector<Value*> Nodes;
 
   Nodes nodes_;
   Errors errors_;
-  String document_;
   Location begin_;
   Location end_;
   Location current_;
@@ -1072,6 +1303,7 @@ private:
   Value* lastValue_;
   bool lastValueHasAComment_;
   String commentsBefore_;
+  String decodeScratch_;
 
   OurFeatures const features_;
   bool collectComments_;
@@ -1088,9 +1320,10 @@ bool OurReader::containsNewLine(OurReader::Location begin,
 }
 
 OurReader::OurReader(OurFeatures const& features)
-    : errors_(), document_(), begin_(JSONCPP_NULL), end_(JSONCPP_NULL),
+    : nodes_(), errors_(), begin_(JSONCPP_NULL), end_(JSONCPP_NULL),
       current_(JSONCPP_NULL), lastValueEnd_(JSONCPP_NULL),
-      lastValue_(JSONCPP_NULL), lastValueHasAComment_(false), commentsBefore_(),
+      lastValue_(JSONCPP_NULL), lastValueHasAComment_(false),
+      commentsBefore_(), decodeScratch_(),
       features_(features), collectComments_(false) {}
 
 bool OurReader::parse(const char* beginDoc, const char* endDoc, Value& root,
@@ -1105,16 +1338,16 @@ bool OurReader::parse(const char* beginDoc, const char* endDoc, Value& root,
   current_ = begin_;
   lastValueEnd_ = JSONCPP_NULL;
   lastValue_ = JSONCPP_NULL;
+  lastValueHasAComment_ = false;
   commentsBefore_.clear();
   errors_.clear();
-  while (!nodes_.empty())
-    nodes_.pop();
-  nodes_.push(&root);
+  nodes_.clear();
+  nodes_.push_back(&root);
 
   // skip byte order mark if it exists at the beginning of the UTF-8 text.
   skipBom(features_.skipBom_);
   bool successful = readValue();
-  nodes_.pop();
+  nodes_.pop_back();
   Token token;
   readTokenSkippingComments(token);
   if (features_.failIfExtra_ && (token.type_ != tokenEndOfStream)) {
@@ -1146,7 +1379,10 @@ bool OurReader::readValue() {
     throwRuntimeError("Exceeded stackLimit in readValue().");
 #else
     // throwRuntimeError aborts; report the error instead (upstream #1619).
-    Token bad = {tokenError, current_, current_};
+    Token bad;
+    bad.type_ = tokenError;
+    bad.start_ = current_;
+    bad.end_ = current_;
     return addError("Exceeded stackLimit in readValue().", bad);
 #endif
   }
@@ -1175,40 +1411,40 @@ bool OurReader::readValue() {
     successful = decodeString(token);
     break;
   case tokenTrue: {
-    Value v(true);
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadBool(true);
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenFalse: {
-    Value v(false);
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadBool(false);
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenNull: {
-    Value v;
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadNull();
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenNaN: {
-    Value v(std::numeric_limits<double>::quiet_NaN());
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadDouble(std::numeric_limits<double>::quiet_NaN());
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenPosInf: {
-    Value v(std::numeric_limits<double>::infinity());
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadDouble(std::numeric_limits<double>::infinity());
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenNegInf: {
-    Value v(-std::numeric_limits<double>::infinity());
-    currentValue().swapPayload(v);
-    currentValue().setOffsetStart(token.start_ - begin_);
-    currentValue().setOffsetLimit(token.end_ - begin_);
+    Value& cur = currentValue();
+    cur.setPayloadDouble(-std::numeric_limits<double>::infinity());
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
   } break;
   case tokenArraySeparator:
   case tokenObjectEnd:
@@ -1217,10 +1453,10 @@ bool OurReader::readValue() {
       // "Un-read" the current token and mark the current value as a null
       // token.
       current_--;
-      Value v;
-      currentValue().swapPayload(v);
-      currentValue().setOffsetStart(current_ - begin_ - 1);
-      currentValue().setOffsetLimit(current_ - begin_);
+      Value& cur = currentValue();
+      cur.setPayloadNull();
+      cur.setOffsetStart(current_ - begin_ - 1);
+      cur.setOffsetLimit(current_ - begin_);
       break;
     } // else, fall through ...
   default:
@@ -1268,12 +1504,12 @@ bool OurReader::readToken(Token& token) {
     break;
   case '"':
     token.type_ = tokenString;
-    ok = readString();
+    ok = readString(token);
     break;
   case '\'':
     if (features_.allowSingleQuotes_) {
       token.type_ = tokenString;
-      ok = readStringSingleQuote();
+      ok = readStringSingleQuote(token);
     } else {
       // If we don't allow single quotes, this is a failure case.
       ok = false;
@@ -1360,13 +1596,16 @@ bool OurReader::readToken(Token& token) {
 }
 
 void OurReader::skipSpaces() {
-  while (current_ != end_) {
-    Char c = *current_;
+  Location p = current_;
+  Location const end = end_;
+  while (p != end) {
+    Char c = *p;
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
-      ++current_;
+      ++p;
     else
       break;
   }
+  current_ = p;
 }
 
 // Skip whitespace and any comments, leaving current_ at the next significant
@@ -1511,93 +1750,140 @@ bool OurReader::readCppStyleComment() {
 
 bool OurReader::readNumber(bool checkInf) {
   Location p = current_;
-  if (checkInf && p != end_ && *p == 'I') {
+  Location const end = end_;
+  if (checkInf && p != end && *p == 'I') {
     current_ = ++p;
     return false;
   }
+  Location cur = p;
   char c = '0'; // stopgap for already consumed character
   // integral part
   while (c >= '0' && c <= '9')
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
   // fractional part
   if (c == '.') {
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
     while (c >= '0' && c <= '9')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
   }
   // exponential part
   if (c == 'e' || c == 'E') {
-    c = (current_ = p) < end_ ? *p++ : '\0';
+    c = (cur = p) < end ? *p++ : '\0';
     if (c == '+' || c == '-')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
     while (c >= '0' && c <= '9')
-      c = (current_ = p) < end_ ? *p++ : '\0';
+      c = (cur = p) < end ? *p++ : '\0';
   }
+  current_ = cur;
   return true;
 }
-bool OurReader::readString() {
+bool OurReader::readString(Token& token) {
+  Location p = current_;
+  Location const end = end_;
+  bool hasEscape = false;
   Char c = 0;
-  while (current_ != end_) {
-    c = getNextChar();
-    if (c == '\\')
-      getNextChar();
-    else if (c == '"')
+  while (p != end) {
+    c = *p++;
+    if (c == '"') {
       break;
+    }
+    if (c == '\\') {
+      hasEscape = true;
+      if (p != end)
+        ++p;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      hasEscape = true;
+    }
   }
+  current_ = p;
+  token.hasEscape_ = hasEscape;
   return c == '"';
 }
 
-bool OurReader::readStringSingleQuote() {
+bool OurReader::readStringSingleQuote(Token& token) {
+  Location p = current_;
+  Location const end = end_;
+  bool hasEscape = false;
   Char c = 0;
-  while (current_ != end_) {
-    c = getNextChar();
-    if (c == '\\')
-      getNextChar();
-    else if (c == '\'')
+  while (p != end) {
+    c = *p++;
+    if (c == '\'') {
       break;
+    }
+    if (c == '\\') {
+      hasEscape = true;
+      if (p != end)
+        ++p;
+    } else if (c == '"' || static_cast<unsigned char>(c) < 0x20) {
+      hasEscape = true;
+    }
   }
+  current_ = p;
+  token.hasEscape_ = hasEscape;
   return c == '\'';
 }
 
 bool OurReader::readObject(Token& token) {
   Token tokenName;
   String name;
-  Value init(objectValue);
-  currentValue().swapPayload(init);
-  currentValue().setOffsetStart(token.start_ - begin_);
+  bool firstMember = true;
+  Value& obj = currentValue();
+  obj.setPayloadObject();
+  obj.setOffsetStart(token.start_ - begin_);
   while (readTokenSkippingComments(tokenName)) {
     if (tokenName.type_ == tokenObjectEnd &&
-        (name.empty() ||
+        (firstMember ||
          features_.allowTrailingCommas_)) // empty object or trailing comma
       return true;
-    name.clear();
+    firstMember = false;
+    Location keyBegin = JSONCPP_NULL;
+    Location keyEnd = JSONCPP_NULL;
     if (tokenName.type_ == tokenString) {
-      if (!decodeString(tokenName, name))
-        return recoverFromError(tokenObjectEnd);
+      if (!tokenName.hasEscape_) {
+        keyBegin = tokenName.start_ + 1;
+        keyEnd = tokenName.end_ - 1;
+      } else {
+        name.clear();
+        if (!decodeString(tokenName, name))
+          return recoverFromError(tokenObjectEnd);
+        keyBegin = name.data();
+        keyEnd = keyBegin + name.size();
+      }
     } else if (tokenName.type_ == tokenNumber && features_.allowNumericKeys_) {
       Value numberName;
       if (!decodeNumber(tokenName, numberName))
         return recoverFromError(tokenObjectEnd);
       name = numberName.asString();
+      keyBegin = name.data();
+      keyEnd = keyBegin + name.size();
     } else {
       break;
     }
-    if (name.length() >= (1U << 30))
+    if (static_cast<size_t>(keyEnd - keyBegin) >= (1U << 30))
       throwRuntimeError("keylength >= 2^30");
-    if (features_.rejectDupKeys_ && currentValue().isMember(name)) {
-      String msg = "Duplicate key: '" + name + "'";
-      return addErrorAndRecover(msg, tokenName, tokenObjectEnd);
-    }
 
+    // Duplicate-key detection is done by demandObjectMember() below (a single
+    // map lookup per member). The misplaced-colon error path used to report
+    // "Missing ':'" where a duplicate key is the more accurate diagnosis, so it
+    // re-checks for a duplicate there -- error paths only, no hot-path cost.
     Token colon;
     if (!readToken(colon) || colon.type_ != tokenMemberSeparator) {
+      if (features_.rejectDupKeys_ && obj.find(keyBegin, keyEnd)) {
+        String msg = "Duplicate key: '" + String(keyBegin, keyEnd) + "'";
+        return addErrorAndRecover(msg, tokenName, tokenObjectEnd);
+      }
       return addErrorAndRecover("Missing ':' after object member name", colon,
                                 tokenObjectEnd);
     }
-    Value& value = currentValue()[name];
-    nodes_.push(&value);
+    Value* value =
+        obj.demandObjectMember(keyBegin, keyEnd, features_.rejectDupKeys_);
+    if (!value) {
+      String msg = "Duplicate key: '" + String(keyBegin, keyEnd) + "'";
+      return addErrorAndRecover(msg, tokenName, tokenObjectEnd);
+    }
+    nodes_.push_back(value);
     bool ok = readValue();
-    nodes_.pop();
+    nodes_.pop_back();
     if (!ok) // error already set
       return recoverFromError(tokenObjectEnd);
 
@@ -1615,10 +1901,10 @@ bool OurReader::readObject(Token& token) {
 }
 
 bool OurReader::readArray(Token& token) {
-  Value init(arrayValue);
-  currentValue().swapPayload(init);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  int index = 0;
+  Value& arr = currentValue();
+  arr.setPayloadArray();
+  arr.setOffsetStart(token.start_ - begin_);
+  ArrayIndex index = 0;
   for (;;) {
     // Skip comments too, so a ']' that follows a trailing comma (or comments
     // in an otherwise empty array) is recognized rather than mistaken for the
@@ -1634,10 +1920,10 @@ bool OurReader::readArray(Token& token) {
       readToken(endArray);
       return true;
     }
-    Value& value = currentValue()[index++];
-    nodes_.push(&value);
+    Value& value = arr.appendArrayElement(index++);
+    nodes_.push_back(&value);
     bool ok = readValue();
-    nodes_.pop();
+    nodes_.pop_back();
     if (!ok) // error already set
       return recoverFromError(tokenArrayEnd);
 
@@ -1657,27 +1943,29 @@ bool OurReader::readArray(Token& token) {
 }
 
 bool OurReader::decodeNumber(Token& token) {
-  Value decoded;
-  if (!decodeNumber(token, decoded))
+  Value& cur = currentValue();
+  if (!decodeNumber(token, cur))
     return false;
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
 bool OurReader::decodeNumber(Token& token, Value& decoded) {
-  // Attempts to parse the number as an integer. If the number is
-  // larger than the maximum supported value of an integer then
-  // we decode the number as a double.
+  // Attempts to parse the number as an integer in a single pass. If it
+  // contains fractional/exponent parts or exceeds integer range, validate and
+  // decode as double.
   Location current = token.start_;
-  if (!isValidJsonNumber(token.start_, token.end_))
+  if (current == token.end_)
     return addError(
         "'" + String(token.start_, token.end_) + "' is not a number.", token);
   const bool isNegative = *current == '-';
   if (isNegative) {
     ++current;
   }
+  if (current == token.end_ || *current < '0' || *current > '9')
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
 
   // We assume we can represent the largest and smallest integer types as
   // unsigned integers with separate sign. This is only true if they can fit
@@ -1722,18 +2010,22 @@ bool OurReader::decodeNumber(Token& token, Value& decoded) {
   Value::LargestUInt value = 0;
   while (current < token.end_) {
     Char c = *current++;
-    if (c < '0' || c > '9')
+    if (c < '0' || c > '9') {
+      if (!isValidJsonNumber(token.start_, token.end_))
+        return addError(
+            "'" + String(token.start_, token.end_) + "' is not a number.",
+            token);
       return decodeDouble(token, decoded);
+    }
 
     const Value::UInt digit(static_cast<Value::UInt>(c - '0'));
     if (value >= threshold) {
-      // We've hit or exceeded the max value divided by 10 (rounded down). If
-      // a) we've only just touched the limit, meaing value == threshold,
-      // b) this is the last digit, or
-      // c) it's small enough to fit in that rounding delta, we're okay.
-      // Otherwise treat this number as a double to avoid overflow.
       if (value > threshold || current != token.end_ ||
           digit > max_last_digit) {
+        if (!isValidJsonNumber(token.start_, token.end_))
+          return addError(
+              "'" + String(token.start_, token.end_) + "' is not a number.",
+              token);
         return decodeDouble(token, decoded);
       }
     }
@@ -1743,58 +2035,52 @@ bool OurReader::decodeNumber(Token& token, Value& decoded) {
   if (isNegative) {
     // We use the same magnitude assumption here, just in case.
     const Value::UInt last_digit = static_cast<Value::UInt>(value % 10);
-    decoded = -Value::LargestInt(value / 10) * 10 - last_digit;
+    decoded.setPayloadInt(-Value::LargestInt(value / 10) * 10 - last_digit);
   } else if (value <= Value::LargestUInt(Value::maxLargestInt)) {
-    decoded = Value::LargestInt(value);
+    decoded.setPayloadInt(Value::LargestInt(value));
   } else {
-    decoded = value;
+    decoded.setPayloadUInt(value);
   }
 
   return true;
 }
 
 bool OurReader::decodeDouble(Token& token) {
-  Value decoded;
-  if (!decodeDouble(token, decoded))
+  Value& cur = currentValue();
+  if (!decodeDouble(token, cur))
     return false;
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
 bool OurReader::decodeDouble(Token& token, Value& decoded) {
-  double value = 0;
-  const String buffer(token.start_, token.end_);
-  IStringStream is(buffer);
-  is.imbue(std::locale::classic());
-  if (!(is >> value)) {
-    // operator>> sets failbit in three cases that must be distinguished:
-    //  (1) overflow            -> value clamped to +/-DBL_MAX -> yield +/-inf
-    //                               (aligned with upstream master, issue #1427);
-    //  (2) subnormal/underflow -> value holds the correctly-rounded result;
-    //                               keep it so subnormals round-trip;
-    //  (3) malformed ("0e","0e+",non-number) -> value stays 0.0 -> reject.
-    if (value == 0.0)
-      return addError(
-          "'" + String(token.start_, token.end_) + "' is not a number.", token);
-    if (value == (std::numeric_limits<double>::max)())
-      value = std::numeric_limits<double>::infinity();
-    else if (value == -(std::numeric_limits<double>::max)())
-      value = -std::numeric_limits<double>::infinity();
+  double value = 0.0;
+  if (!parseJsonDouble(token.start_, token.end_, value)) {
+    return addError(
+        "'" + String(token.start_, token.end_) + "' is not a number.", token);
   }
-  decoded = value;
+  decoded.setPayloadDouble(value);
   return true;
 }
 
 bool OurReader::decodeString(Token& token) {
-  String decoded_string;
-  if (!decodeString(token, decoded_string))
+  Value& cur = currentValue();
+  if (!token.hasEscape_) {
+    Location const rawBegin = token.start_ + 1;
+    Location const rawEnd = token.end_ - 1;
+    cur.setPayloadString(rawBegin, static_cast<unsigned>(rawEnd - rawBegin));
+    cur.setOffsetStart(token.start_ - begin_);
+    cur.setOffsetLimit(token.end_ - begin_);
+    return true;
+  }
+  decodeScratch_.clear();
+  if (!decodeString(token, decodeScratch_))
     return false;
-  Value decoded(decoded_string);
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
+  cur.setPayloadString(decodeScratch_.data(),
+                       static_cast<unsigned>(decodeScratch_.size()));
+  cur.setOffsetStart(token.start_ - begin_);
+  cur.setOffsetLimit(token.end_ - begin_);
   return true;
 }
 
@@ -1802,11 +2088,17 @@ bool OurReader::decodeString(Token& token, String& decoded) {
   decoded.reserve(static_cast<size_t>(token.end_ - token.start_ - 2));
   Location current = token.start_ + 1; // skip '"'
   Location end = token.end_ - 1;       // do not include '"'
+  Location chunkStart = current;
   while (current != end) {
     Char c = *current++;
-    if (c == '"')
-      break;
+    if (c == '"') {
+      if (current - 1 > chunkStart)
+        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+      return true;
+    }
     if (c == '\\') {
+      if (current - 1 > chunkStart)
+        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
       if (current == end)
         return addError("Empty escape sequence in string", token, current);
       Char escape = *current++;
@@ -1839,17 +2131,18 @@ bool OurReader::decodeString(Token& token, String& decoded) {
         unsigned int unicode;
         if (!decodeUnicodeCodePoint(token, current, end, unicode))
           return false;
-        decoded += codePointToUTF8(unicode);
+        appendCodePointToUTF8(decoded, unicode);
       } break;
       default:
         return addError("Bad escape sequence in string", token, current);
       }
-    } else {
-      if (static_cast<unsigned char>(c) < 0x20)
-        return addError("Control character in string", token, current - 1);
-      decoded += c;
+      chunkStart = current;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      return addError("Control character in string", token, current - 1);
     }
   }
+  if (current > chunkStart)
+    decoded.append(chunkStart, static_cast<size_t>(current - chunkStart));
   return true;
 }
 
@@ -1944,7 +2237,7 @@ bool OurReader::addErrorAndRecover(const String& message, Token& token,
   return recoverFromError(skipUntilToken);
 }
 
-Value& OurReader::currentValue() { return *(nodes_.top()); }
+Value& OurReader::currentValue() { return *(nodes_.back()); }
 
 OurReader::Char OurReader::getNextChar() {
   if (current_ == end_)
@@ -2022,7 +2315,11 @@ public:
              String* errs) JSONCPP_OVERRIDE {
     bool ok = reader_.parse(beginDoc, endDoc, *root, collectComments_);
     if (errs) {
-      *errs = reader_.getFormattedErrorMessages();
+      if (!ok || !reader_.good()) {
+        *errs = reader_.getFormattedErrorMessages();
+      } else {
+        errs->clear();
+      }
     }
     return ok;
   }
@@ -2124,9 +2421,17 @@ void CharReaderBuilder::setDefaults(Json::Value* settings) {
 
 bool parseFromStream(CharReader::Factory const& fact, IStream& sin, Value* root,
                      String* errs) {
-  OStringStream ssin;
-  ssin << sin.rdbuf();
-  String doc = ssin.str();
+  String doc;
+  std::streambuf* sb = sin.rdbuf();
+  if (sb) {
+    char buf[4096];
+    for (;;) {
+      std::streamsize n = sb->sgetn(buf, sizeof(buf));
+      if (n <= 0)
+        break;
+      doc.append(buf, static_cast<size_t>(n));
+    }
+  }
   char const* begin = doc.data();
   char const* end = begin + doc.size();
   // Note that we do not actually need a null-terminator.

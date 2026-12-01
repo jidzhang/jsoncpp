@@ -229,108 +229,72 @@ JSONCPP_NORETURN void throwLogicError(String const& msg) {
 // Notes: policy_ indicates if the string was allocated when
 // a string is stored.
 
-Value::CZString::CZString(ArrayIndex index)
-    : cstr_(JSONCPP_NULL), index_(index) {}
+Value::CZString::CZString(ArrayIndex index) : cstr_(JSONCPP_NULL) {
+  u_.index_ = index;
+}
 
 Value::CZString::CZString(char const* str, unsigned length,
                           DuplicationPolicy allocate)
     : cstr_(str) {
   // allocate != duplicate
-  storage_.policy_ = allocate & 0x3;
-  storage_.length_ = length & 0x3FFFFFFF;
+  u_.storage_.policy_ = allocate & 0x3;
+  u_.storage_.length_ = length & 0x3FFFFFFF;
 }
 
 Value::CZString::CZString(const CZString& other) {
   cstr_ =
-      (other.storage_.policy_ != noDuplication && other.cstr_ != JSONCPP_NULL
-           ? duplicateStringValue(other.cstr_, other.storage_.length_)
+      (other.u_.storage_.policy_ != noDuplication &&
+               other.cstr_ != JSONCPP_NULL
+           ? duplicateStringValue(other.cstr_, other.u_.storage_.length_)
            : other.cstr_);
-  storage_.policy_ =
+  u_.storage_.policy_ =
       static_cast<unsigned>(
           other.cstr_
-              ? (static_cast<DuplicationPolicy>(other.storage_.policy_) ==
+              ? (static_cast<DuplicationPolicy>(other.u_.storage_.policy_) ==
                          noDuplication
                      ? noDuplication
                      : duplicate)
-              : static_cast<DuplicationPolicy>(other.storage_.policy_)) &
+              : static_cast<DuplicationPolicy>(other.u_.storage_.policy_)) &
       3U;
-  storage_.length_ = other.storage_.length_;
+  u_.storage_.length_ = other.u_.storage_.length_;
 }
 #if JSONCPP_CXX_STD_11
-Value::CZString::CZString(CZString&& other)
-    : cstr_(other.cstr_), index_(other.index_) {
+Value::CZString::CZString(CZString&& other) JSONCPP_NOEXCEPT
+    : cstr_(other.cstr_),
+      u_(other.u_) {
   other.cstr_ = JSONCPP_NULL;
 }
 #endif
 Value::CZString::~CZString() {
-  if (cstr_ && storage_.policy_ == duplicate) {
+  if (cstr_ && u_.storage_.policy_ == duplicate) {
     releaseStringValue(const_cast<char*>(cstr_),
-                       storage_.length_ + 1U); // +1 for null terminating
-                                               // character for sake of
-                                               // completeness but not actually
-                                               // necessary
+                       u_.storage_.length_ + 1U); // +1 for null terminating
+                                                  // character for sake of
+                                                  // completeness but not
+                                                  // actually necessary
   }
 }
 
 void Value::CZString::swap(CZString& other) {
   std::swap(cstr_, other.cstr_);
-  std::swap(index_, other.index_);
+  std::swap(u_.index_, other.u_.index_);
 }
 
 Value::CZString& Value::CZString::operator=(const CZString& other) {
   cstr_ = other.cstr_;
-  index_ = other.index_;
+  u_.index_ = other.u_.index_;
   return *this;
 }
 #if JSONCPP_CXX_STD_11
-Value::CZString& Value::CZString::operator=(CZString&& other) {
-  if (cstr_ && storage_.policy_ == duplicate)
-    releaseStringValue(const_cast<char*>(cstr_), storage_.length_ + 1U);
+Value::CZString& Value::CZString::operator=(CZString&& other) JSONCPP_NOEXCEPT {
+  if (cstr_ && u_.storage_.policy_ == duplicate)
+    releaseStringValue(const_cast<char*>(cstr_), u_.storage_.length_ + 1U);
   cstr_ = other.cstr_;
-  index_ = other.index_;
+  u_.index_ = other.u_.index_;
   other.cstr_ = JSONCPP_NULL;
   return *this;
 }
 #endif
-bool Value::CZString::operator<(const CZString& other) const {
-  if (!cstr_)
-    return index_ < other.index_;
-  // return strcmp(cstr_, other.cstr_) < 0;
-  // Assume both are strings.
-  unsigned this_len = this->storage_.length_;
-  unsigned other_len = other.storage_.length_;
-  unsigned min_len = std::min<unsigned>(this_len, other_len);
-  JSON_ASSERT(this->cstr_ && other.cstr_);
-  int comp = memcmp(this->cstr_, other.cstr_, min_len);
-  if (comp < 0)
-    return true;
-  if (comp > 0)
-    return false;
-  return (this_len < other_len);
-}
-
-bool Value::CZString::operator==(const CZString& other) const {
-  if (!cstr_)
-    return index_ == other.index_;
-  // return strcmp(cstr_, other.cstr_) == 0;
-  // Assume both are strings.
-  unsigned this_len = this->storage_.length_;
-  unsigned other_len = other.storage_.length_;
-  if (this_len != other_len)
-    return false;
-  JSON_ASSERT(this->cstr_ && other.cstr_);
-  int comp = memcmp(this->cstr_, other.cstr_, this_len);
-  return comp == 0;
-}
-
-ArrayIndex Value::CZString::index() const { return index_; }
-
-// const char* Value::CZString::c_str() const { return cstr_; }
-const char* Value::CZString::data() const { return cstr_; }
-unsigned Value::CZString::length() const { return storage_.length_; }
-bool Value::CZString::isStaticString() const {
-  return storage_.policy_ == noDuplication;
-}
 
 // //////////////////////////////////////////////////////////////////
 // //////////////////////////////////////////////////////////////////
@@ -433,9 +397,17 @@ Value::Value(const Value& other) {
   dupMeta(other);
 }
 #if JSONCPP_CXX_STD_11
-Value::Value(Value&& other) {
-  initBasic(nullValue);
-  swap(other);
+Value::Value(Value&& other) JSONCPP_NOEXCEPT
+    : value_(other.value_),
+      bits_(other.bits_),
+      comments_(std::move(other.comments_)),
+      start_(other.start_),
+      limit_(other.limit_) {
+  other.bits_.value_type_ = static_cast<unsigned char>(nullValue);
+  other.bits_.allocated_ = 0;
+  other.value_.uint_ = 0;
+  other.start_ = 0;
+  other.limit_ = 0;
 }
 #endif
 
@@ -445,17 +417,34 @@ Value::~Value() {
 }
 
 Value& Value::operator=(const Value& other) {
+  if (this == &other)
+    return *this;
+  ValueType const otherType = other.type();
+  if ((otherType <= realValue || otherType == booleanValue) &&
+      !other.comments_.hasAny()) {
+    ValueHolder const otherVal = other.value_;
+    ptrdiff_t const otherStart = other.start_;
+    ptrdiff_t const otherLimit = other.limit_;
+    releasePayload();
+    setType(otherType);
+    setIsAllocated(false);
+    value_ = otherVal;
+    comments_.clear();
+    start_ = otherStart;
+    limit_ = otherLimit;
+    return *this;
+  }
   Value(other).swap(*this);
   return *this;
 }
 #if JSONCPP_CXX_STD_11
-Value& Value::operator=(Value&& other) {
+Value& Value::operator=(Value&& other) JSONCPP_NOEXCEPT {
   other.swap(*this);
   return *this;
 }
 #endif
 
-void Value::swapPayload(Value& other) {
+void Value::swapPayload(Value& other) JSONCPP_NOEXCEPT {
   std::swap(bits_, other.bits_);
   std::swap(value_, other.value_);
 }
@@ -465,9 +454,9 @@ void Value::copyPayload(const Value& other) {
   dupPayload(other);
 }
 
-void Value::swap(Value& other) {
+void Value::swap(Value& other) JSONCPP_NOEXCEPT {
   swapPayload(other);
-  std::swap(comments_, other.comments_);
+  comments_.swap(other.comments_);
   std::swap(start_, other.start_);
   std::swap(limit_, other.limit_);
 }
@@ -475,10 +464,6 @@ void Value::swap(Value& other) {
 void Value::copy(const Value& other) {
   copyPayload(other);
   dupMeta(other);
-}
-
-ValueType Value::type() const {
-  return static_cast<ValueType>(bits_.value_type_);
 }
 
 int Value::compare(const Value& other) const {
@@ -904,8 +889,6 @@ bool Value::empty() const {
   return false;
 }
 
-Value::operator bool() const { return !isNull(); }
-
 void Value::clear() {
   JSON_ASSERT_MESSAGE(type() == nullValue || type() == arrayValue ||
                           type() == objectValue,
@@ -963,10 +946,9 @@ Value& Value::operator[](ArrayIndex index) {
   // (upstream #1611). resize() grows arrays this same way.
   for (ArrayIndex i = size(); i < index; ++i)
     value_.map_->insert(value_.map_->end(),
-                        ObjectValues::value_type(CZString(i), nullSingleton()));
+                        ObjectValues::value_type(CZString(i), Value()));
 
-  ObjectValues::value_type defaultValue(key, nullSingleton());
-  it = value_.map_->insert(it, defaultValue);
+  it = value_.map_->insert(it, ObjectValues::value_type(key, Value()));
   return (*it).second;
 }
 
@@ -1000,9 +982,107 @@ const Value& Value::operator[](int index) const {
 void Value::initBasic(ValueType type, bool allocated) {
   setType(type);
   setIsAllocated(allocated);
-  comments_ = Comments();
   start_ = 0;
   limit_ = 0;
+}
+
+void Value::setPayloadNull() {
+  releasePayload();
+  setType(nullValue);
+  setIsAllocated(false);
+  value_.uint_ = 0;
+}
+
+void Value::setPayloadBool(bool v) {
+  releasePayload();
+  setType(booleanValue);
+  setIsAllocated(false);
+  value_.bool_ = v;
+}
+
+void Value::setPayloadInt(LargestInt v) {
+  releasePayload();
+  setType(intValue);
+  setIsAllocated(false);
+  value_.int_ = v;
+}
+
+void Value::setPayloadUInt(LargestUInt v) {
+  releasePayload();
+  setType(uintValue);
+  setIsAllocated(false);
+  value_.uint_ = v;
+}
+
+void Value::setPayloadDouble(double v) {
+  releasePayload();
+  setType(realValue);
+  setIsAllocated(false);
+  value_.real_ = v;
+}
+
+void Value::setPayloadString(const char* begin, unsigned len) {
+  char* dup = duplicateAndPrefixStringValue(begin, len);
+  releasePayload();
+  setType(stringValue);
+  setIsAllocated(true);
+  value_.string_ = dup;
+}
+
+void Value::setPayloadObject() {
+  ObjectValues* map = new ObjectValues();
+  releasePayload();
+  setType(objectValue);
+  setIsAllocated(false);
+  value_.map_ = map;
+}
+
+void Value::setPayloadArray() {
+  ObjectValues* map = new ObjectValues();
+  releasePayload();
+  setType(arrayValue);
+  setIsAllocated(false);
+  value_.map_ = map;
+}
+
+Value& Value::appendArrayElement(ArrayIndex index) {
+  ObjectValues::iterator it = value_.map_->insert(
+      value_.map_->end(), ObjectValues::value_type(CZString(index), Value()));
+  return (*it).second;
+}
+
+namespace {
+struct OwnedKeyGuard {
+  char* ptr;
+  unsigned len;
+  OwnedKeyGuard(char* p, unsigned l) : ptr(p), len(l) {}
+  ~OwnedKeyGuard() {
+    if (ptr)
+      releaseStringValue(ptr, len + 1U);
+  }
+  char* release() {
+    char* p = ptr;
+    ptr = JSONCPP_NULL;
+    return p;
+  }
+};
+} // namespace
+
+Value* Value::demandObjectMember(char const* key, char const* end,
+                                 bool rejectDup) {
+  unsigned const len = static_cast<unsigned>(end - key);
+  CZString lookupKey(key, len, CZString::noDuplication);
+  ObjectValues::iterator it = value_.map_->lower_bound(lookupKey);
+  if (it != value_.map_->end() && (*it).first == lookupKey) {
+    // Duplicate detection rides on the lookup this function already does, so
+    // it costs no extra map traversal.
+    return rejectDup ? JSONCPP_NULL : &(*it).second;
+  }
+  OwnedKeyGuard guard(duplicateStringValue(key, len), len);
+  CZString insertKey(guard.ptr, len, CZString::noDuplication);
+  it = value_.map_->insert(it, ObjectValues::value_type(insertKey, Value()));
+  (*it).first.adoptDuplicated(guard.release());
+  return &(*it).second;
 }
 
 void Value::dupPayload(const Value& other) {
@@ -1079,8 +1159,7 @@ Value& Value::resolveReference(const char* key) {
   if (it != value_.map_->end() && (*it).first == actualKey)
     return (*it).second;
 
-  ObjectValues::value_type defaultValue(actualKey, nullSingleton());
-  it = value_.map_->insert(it, defaultValue);
+  it = value_.map_->insert(it, ObjectValues::value_type(actualKey, Value()));
   Value& value = (*it).second;
   return value;
 }
@@ -1092,16 +1171,7 @@ Value& Value::resolveReference(char const* key, char const* end) {
       "in Json::Value::resolveReference(key, end): requires objectValue");
   if (type() == nullValue)
     *this = Value(objectValue);
-  CZString actualKey(key, static_cast<unsigned>(end - key),
-                     CZString::duplicateOnCopy);
-  ObjectValues::iterator it = value_.map_->lower_bound(actualKey);
-  if (it != value_.map_->end() && (*it).first == actualKey)
-    return (*it).second;
-
-  ObjectValues::value_type defaultValue(actualKey, nullSingleton());
-  it = value_.map_->insert(it, defaultValue);
-  Value& value = (*it).second;
-  return value;
+  return *demandObjectMember(key, end, false);
 }
 
 Value Value::get(ArrayIndex index, const Value& defaultValue) const {
@@ -1166,11 +1236,21 @@ Value& Value::append(Value&& value) {
   // insert() rather than emplace(): libstdc++ 4.7 (an explicitly supported
   // old compiler) lacks map::emplace even in C++11 mode.
   return this->value_.map_
-      ->insert(ObjectValues::value_type(size(), std::move(value)))
-      .first->second;
+      ->insert(value_.map_->end(),
+               ObjectValues::value_type(size(), std::move(value)))
+      ->second;
 }
 #else
-Value& Value::append(const Value& value) { return (*this)[size()] = value; }
+Value& Value::append(const Value& value) {
+  JSON_ASSERT_MESSAGE(type() == nullValue || type() == arrayValue,
+                      "in Json::Value::append: requires arrayValue");
+  if (type() == nullValue) {
+    *this = Value(arrayValue);
+  }
+  return this->value_.map_
+      ->insert(value_.map_->end(), ObjectValues::value_type(CZString(size()), value))
+      ->second;
+}
 #endif
 
 #if JSONCPP_CXX_STD_11
@@ -1247,17 +1327,17 @@ bool Value::removeIndex(ArrayIndex index, Value* removed) {
     return false;
   }
   if (removed)
-    *removed = it->second;
-  ArrayIndex oldSize = size();
-  // shift left all items left, into the place of the "removed"
-  for (ArrayIndex i = index; i < (oldSize - 1); ++i) {
-    CZString keey(i);
-    (*value_.map_)[keey] = (*this)[i + 1];
+    *removed = JSONCPP_MOVE(it->second);
+  // Shift remaining elements left by swapping payloads along the ordered map,
+  // then erase the trailing node (O(N) without deep copies).
+  ObjectValues::iterator nextIt = it;
+  ++nextIt;
+  while (nextIt != value_.map_->end()) {
+    it->second.swap(nextIt->second);
+    it = nextIt;
+    ++nextIt;
   }
-  // erase the last one ("leftover")
-  CZString keyLast(oldSize - 1);
-  ObjectValues::iterator itLast = value_.map_->find(keyLast);
-  value_.map_->erase(itLast);
+  value_.map_->erase(it);
   return true;
 }
 
@@ -1292,10 +1372,6 @@ static bool IsIntegral(double d) {
   double integral_part;
   return modf(d, &integral_part) == 0.0;
 }
-
-bool Value::isNull() const { return type() == nullValue; }
-
-bool Value::isBool() const { return type() == booleanValue; }
 
 bool Value::isInt() const {
   switch (type()) {
@@ -1401,39 +1477,49 @@ bool Value::isIntegral() const {
   return false;
 }
 
-bool Value::isDouble() const {
-  return type() == intValue || type() == uintValue || type() == realValue;
-}
-
-bool Value::isNumeric() const { return isDouble(); }
-
-bool Value::isString() const { return type() == stringValue; }
-
-bool Value::isArray() const { return type() == arrayValue; }
-
-bool Value::isObject() const { return type() == objectValue; }
-
-Value::Comments::Comments(const Comments& that) {
-  for (size_t i = 0; i < numberOfCommentPlacement; i++) {
-    ptr_[i] = that.ptr_[i];
+Value::Comments::Comments(const Comments& that) : ptr_(JSONCPP_NULL) {
+  if (that.ptr_) {
+    ptr_ = new String[numberOfCommentPlacement];
+    for (size_t i = 0; i < numberOfCommentPlacement; ++i) {
+      ptr_[i] = that.ptr_[i];
+    }
   }
 }
+
 Value::Comments& Value::Comments::operator=(const Comments& that) {
-  for (size_t i = 0; i < numberOfCommentPlacement; i++) {
+  if (this == &that)
+    return *this;
+  if (!that.ptr_) {
+    clear();
+    return *this;
+  }
+  if (!ptr_) {
+    ptr_ = new String[numberOfCommentPlacement];
+  }
+  for (size_t i = 0; i < numberOfCommentPlacement; ++i) {
     ptr_[i] = that.ptr_[i];
   }
   return *this;
 }
-bool Value::Comments::has(CommentPlacement slot) const {
-  return !ptr_[slot].empty();
+
+String Value::Comments::get(CommentPlacement slot) const {
+  if (!ptr_ || static_cast<unsigned>(slot) >=
+                   static_cast<unsigned>(numberOfCommentPlacement)) {
+    return String();
+  }
+  return ptr_[slot];
 }
 
-String Value::Comments::get(CommentPlacement slot) const { return ptr_[slot]; }
-
-void Value::Comments::set(CommentPlacement slot, String comment) {
-  // check comments array boundry.
-  if (slot < numberOfCommentPlacement) {
-    ptr_[slot] = comment;
+void Value::Comments::set(CommentPlacement slot, const char* comment,
+                          size_t len) {
+  if (static_cast<unsigned>(slot) <
+      static_cast<unsigned>(numberOfCommentPlacement)) {
+    if (!ptr_) {
+      if (len == 0)
+        return;
+      ptr_ = new String[numberOfCommentPlacement];
+    }
+    ptr_[slot].assign(comment, len);
   }
 }
 
@@ -1446,26 +1532,15 @@ void Value::setComment(const char* comment, size_t len,
     // Always discard trailing newline, to aid indentation.
     len -= 1;
   }
-  comments_.set(placement, String(comment, len));
+  comments_.set(placement, comment, len);
 }
 void Value::setComment(const String& comment, CommentPlacement placement) {
   setComment(comment.c_str(), comment.length(), placement);
-}
-bool Value::hasComment(CommentPlacement placement) const {
-  return comments_.has(placement);
 }
 
 String Value::getComment(CommentPlacement placement) const {
   return comments_.get(placement);
 }
-
-void Value::setOffsetStart(ptrdiff_t start) { start_ = start; }
-
-void Value::setOffsetLimit(ptrdiff_t limit) { limit_ = limit; }
-
-ptrdiff_t Value::getOffsetStart() const { return start_; }
-
-ptrdiff_t Value::getOffsetLimit() const { return limit_; }
 
 String Value::toStyledString() const {
   StreamWriterBuilder builder;

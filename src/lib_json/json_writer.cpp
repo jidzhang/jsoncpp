@@ -88,9 +88,75 @@ namespace Json {
 
 typedef StreamWriter* StreamWriterPtr;
 
-String valueToString(LargestInt value) {
+namespace {
+
+struct StringSink {
+  String& out;
+  explicit StringSink(String& s) : out(s) {}
+  void push(char c) { out.push_back(c); }
+  void append(const char* p, size_t n) { out.append(p, n); }
+};
+
+struct WriterOutput {
+  OStream* sout;
+  String* strOut;
+  char buf[4096];
+  size_t pos;
+
+  WriterOutput() : sout(JSONCPP_NULL), strOut(JSONCPP_NULL), pos(0) {}
+  void attachStream(OStream* s) {
+    sout = s;
+    strOut = JSONCPP_NULL;
+    pos = 0;
+  }
+  void attachString(String* s) {
+    sout = JSONCPP_NULL;
+    strOut = s;
+    pos = 0;
+  }
+  void flush() {
+    if (pos > 0) {
+      if (strOut) {
+        strOut->append(buf, pos);
+      } else if (sout) {
+        sout->write(buf, static_cast<std::streamsize>(pos));
+      }
+      pos = 0;
+    }
+  }
+  void push(char c) {
+    if (pos == sizeof(buf))
+      flush();
+    buf[pos++] = c;
+  }
+  void append(const char* p, size_t n) {
+    if (n == 0)
+      return;
+    if (n <= sizeof(buf) - pos) {
+      std::memcpy(buf + pos, p, n);
+      pos += n;
+      return;
+    }
+    flush();
+    if (n >= sizeof(buf)) {
+      if (strOut) {
+        strOut->append(p, n);
+      } else if (sout) {
+        sout->write(p, static_cast<std::streamsize>(n));
+      }
+    } else {
+      std::memcpy(buf, p, n);
+      pos = n;
+    }
+  }
+  void append(const String& s) { append(s.data(), s.size()); }
+};
+
+template <typename Sink>
+static void writeIntToSink(Sink& sink, LargestInt value) {
   UIntToStringBuffer buffer;
-  char* current = buffer + sizeof(buffer);
+  char* end = buffer + sizeof(buffer);
+  char* current = end;
   if (value == Value::minLargestInt) {
     uintToString(LargestUInt(Value::maxLargestInt) + 1, current);
     *--current = '-';
@@ -101,15 +167,110 @@ String valueToString(LargestInt value) {
     uintToString(LargestUInt(value), current);
   }
   assert(current >= buffer);
-  return current;
+  sink.append(current, static_cast<size_t>((end - 1) - current));
+}
+
+template <typename Sink>
+static void writeUIntToSink(Sink& sink, LargestUInt value) {
+  UIntToStringBuffer buffer;
+  char* end = buffer + sizeof(buffer);
+  char* current = end;
+  uintToString(value, current);
+  assert(current >= buffer);
+  sink.append(current, static_cast<size_t>((end - 1) - current));
+}
+
+template <typename Sink>
+static void writeDoubleToSink(Sink& sink, double value, bool useSpecialFloats,
+                              unsigned int precision,
+                              PrecisionType precisionType) {
+  // Print into a stack buffer first to avoid heap allocation for common doubles.
+  if (!isfinite(value)) {
+    static const char* const reps[2][3] = {{"NaN", "-Infinity", "Infinity"},
+                                           {"null", "-1e+9999", "1e+9999"}};
+    const char* s =
+        reps[useSpecialFloats ? 0 : 1][isnan(value) ? 0 : (value < 0) ? 1 : 2];
+    sink.append(s, std::strlen(s));
+    return;
+  }
+
+  char stackBuf[64];
+  String heapBuf;
+  char* buf = stackBuf;
+  size_t cap = sizeof(stackBuf);
+  const char* const fmt =
+      (precisionType == significantDigits) ? "%.*g" : "%.*f";
+
+  size_t len = 0;
+  for (;;) {
+    int printed = jsoncpp_snprintf(buf, cap, fmt, precision, value);
+    assert(printed >= 0);
+    size_t wouldPrint = static_cast<size_t>(printed);
+    if (wouldPrint < cap) {
+      len = wouldPrint;
+      break;
+    }
+    cap = wouldPrint + 3; // room for optional ".0" and NUL
+    heapBuf.resize(cap);
+    buf = &heapBuf[0];
+  }
+
+  // Single pass: normalize locale decimal comma to '.' and detect '.' / 'e'.
+  bool hasDotOrExp = false;
+  for (size_t i = 0; i < len; ++i) {
+    char c = buf[i];
+    if (c == ',') {
+      buf[i] = '.';
+      hasDotOrExp = true;
+    } else if (c == '.' || c == 'e' || c == 'E') {
+      hasDotOrExp = true;
+    }
+  }
+
+  // try to ensure we preserve the fact that this was given to us as a double on
+  // input
+  if (!hasDotOrExp) {
+    if (len + 2 >= cap) {
+      heapBuf.assign(buf, len);
+      heapBuf.append(".0", 2);
+      buf = &heapBuf[0];
+      len += 2;
+    } else {
+      buf[len++] = '.';
+      buf[len++] = '0';
+    }
+  }
+
+  // strip the zero padding from the right
+  if (precisionType == decimalPlaces) {
+    char* newEnd = fixZerosInTheEnd(buf, buf + len, precision);
+    len = static_cast<size_t>(newEnd - buf);
+  }
+  sink.append(buf, len);
+}
+
+String valueToString(double value, bool useSpecialFloats,
+                     unsigned int precision, PrecisionType precisionType) {
+  String result;
+  StringSink sink(result);
+  writeDoubleToSink(sink, value, useSpecialFloats, precision, precisionType);
+  return result;
+}
+
+} // namespace
+
+String valueToString(LargestInt value) {
+  String result;
+  StringSink sink(result);
+  writeIntToSink(sink, value);
+  return result;
 }
 
 String valueToString(LargestUInt value) {
-  UIntToStringBuffer buffer;
-  char* current = buffer + sizeof(buffer);
-  uintToString(value, current);
-  assert(current >= buffer);
-  return current;
+  String result;
+  StringSink sink(result);
+  writeUIntToSink(sink, value);
+  return result;
 }
 
 #if defined(JSON_HAS_INT64)
@@ -120,72 +281,12 @@ String valueToString(UInt value) { return valueToString(LargestUInt(value)); }
 
 #endif // # if defined(JSON_HAS_INT64)
 
-namespace {
-String valueToString(double value, bool useSpecialFloats,
-                     unsigned int precision, PrecisionType precisionType) {
-  // Print into the buffer. We need not request the alternative representation
-  // that always has a decimal point because JSON doesn't distinguish the
-  // concepts of reals and integers.
-  if (!isfinite(value)) {
-    static const char* const reps[2][3] = {{"NaN", "-Infinity", "Infinity"},
-                                           {"null", "-1e+9999", "1e+9999"}};
-    return reps[useSpecialFloats ? 0 : 1][isnan(value)  ? 0
-                                          : (value < 0) ? 1
-                                                        : 2];
-  }
-
-  String buffer(size_t(36), '\0');
-  while (true) {
-    int len =
-        jsoncpp_snprintf(&*buffer.begin(), buffer.size(),
-                         (precisionType == significantDigits) ? "%.*g" : "%.*f",
-                         precision, value);
-    assert(len >= 0);
-    size_t wouldPrint = static_cast<size_t>(len);
-    if (wouldPrint >= buffer.size()) {
-      buffer.resize(wouldPrint + 1);
-      continue;
-    }
-    buffer.resize(wouldPrint);
-    break;
-  }
-
-  buffer.erase(fixNumericLocale(buffer.begin(), buffer.end()), buffer.end());
-
-  // try to ensure we preserve the fact that this was given to us as a double on
-  // input
-  if (buffer.find('.') == buffer.npos && buffer.find('e') == buffer.npos) {
-    buffer += ".0";
-  }
-
-  // strip the zero padding from the right
-  if (precisionType == decimalPlaces) {
-    buffer.erase(fixZerosInTheEnd(buffer.begin(), buffer.end(), precision),
-                 buffer.end());
-  }
-  return buffer;
-}
-} // namespace
-
 String valueToString(double value, unsigned int precision,
                      PrecisionType precisionType) {
   return valueToString(value, false, precision, precisionType);
 }
 
 String valueToString(bool value) { return value ? "true" : "false"; }
-
-static bool isAnyCharRequiredQuoting(char const* s, size_t n) {
-  assert(s || !n);
-
-  char const* const end = s + n;
-  for (char const* cur = s; cur < end; ++cur) {
-    if (*cur == '\\' || *cur == '\"' ||
-        static_cast<unsigned char>(*cur) < ' ' ||
-        static_cast<unsigned char>(*cur) >= 0x80)
-      return true;
-  }
-  return false;
-}
 
 static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
   const unsigned int REPLACEMENT_CHARACTER = 0xFFFD;
@@ -255,104 +356,102 @@ static const char hex2[] = "000102030405060708090a0b0c0d0e0f"
                            "e0e1e2e3e4e5e6e7e8e9eaebecedeeef"
                            "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
 
-static String toHex16Bit(unsigned int x) {
+static inline void writeUnicodeEscape(char* dst, unsigned int x) {
   const unsigned int hi = (x >> 8) & 0xff;
   const unsigned int lo = x & 0xff;
-  String result(4, ' ');
-  result[0] = hex2[2 * hi];
-  result[1] = hex2[2 * hi + 1];
-  result[2] = hex2[2 * lo];
-  result[3] = hex2[2 * lo + 1];
-  return result;
+  dst[0] = '\\';
+  dst[1] = 'u';
+  dst[2] = hex2[2 * hi];
+  dst[3] = hex2[2 * hi + 1];
+  dst[4] = hex2[2 * lo];
+  dst[5] = hex2[2 * lo + 1];
+}
+
+template <typename Sink>
+static void writeQuotedStringToSink(Sink& sink, const char* value,
+                                    unsigned length, bool emitUTF8) {
+  if (value == JSONCPP_NULL)
+    return;
+
+  sink.push('\"');
+  char const* const end = value + length;
+  char const* chunkStart = value;
+  for (const char* c = value; c != end; ++c) {
+    unsigned char const uc = static_cast<unsigned char>(*c);
+    if (uc >= 0x20 && uc != '\"' && uc != '\\' && (emitUTF8 || uc < 0x80)) {
+      continue;
+    }
+    if (c > chunkStart) {
+      sink.append(chunkStart, static_cast<size_t>(c - chunkStart));
+    }
+    switch (*c) {
+    case '\"':
+      sink.append("\\\"", 2);
+      break;
+    case '\\':
+      sink.append("\\\\", 2);
+      break;
+    case '\b':
+      sink.append("\\b", 2);
+      break;
+    case '\f':
+      sink.append("\\f", 2);
+      break;
+    case '\n':
+      sink.append("\\n", 2);
+      break;
+    case '\r':
+      sink.append("\\r", 2);
+      break;
+    case '\t':
+      sink.append("\\t", 2);
+      break;
+    default: {
+      if (emitUTF8) {
+        // Even in UTF-8 mode, C0 controls (0x00-0x1F) must be escaped:
+        // a raw control byte makes the output invalid JSON that jsoncpp
+        // itself cannot read back (upstream #1178).
+        char esc[6];
+        writeUnicodeEscape(esc, uc);
+        sink.append(esc, 6);
+      } else {
+        unsigned int codepoint = utf8ToCodepoint(c, end);
+        const unsigned int FIRST_NON_CONTROL_CODEPOINT = 0x20;
+        const unsigned int LAST_NON_CONTROL_CODEPOINT = 0x7F;
+        const unsigned int FIRST_SURROGATE_PAIR_CODEPOINT = 0x10000;
+        if (FIRST_NON_CONTROL_CODEPOINT <= codepoint &&
+            codepoint <= LAST_NON_CONTROL_CODEPOINT) {
+          sink.push(static_cast<char>(codepoint));
+        } else if (codepoint < FIRST_SURROGATE_PAIR_CODEPOINT) {
+          char esc[6];
+          writeUnicodeEscape(esc, codepoint);
+          sink.append(esc, 6);
+        } else {
+          codepoint -= FIRST_SURROGATE_PAIR_CODEPOINT;
+          char esc[12];
+          writeUnicodeEscape(esc, (codepoint >> 10) + 0xD800);
+          writeUnicodeEscape(esc + 6, (codepoint & 0x3FF) + 0xDC00);
+          sink.append(esc, 12);
+        }
+      }
+    } break;
+    }
+    chunkStart = c + 1;
+  }
+  if (end > chunkStart) {
+    sink.append(chunkStart, static_cast<size_t>(end - chunkStart));
+  }
+  sink.push('\"');
 }
 
 static String valueToQuotedStringN(const char* value, unsigned length,
                                    bool emitUTF8 = false) {
   if (value == JSONCPP_NULL)
     return "";
-
-  if (!isAnyCharRequiredQuoting(value, length))
-    return String("\"") + value + "\"";
-  // We have to walk value and escape any special characters.
-  // Appending to String is not efficient, but this should be rare.
-  // (Note: forward slashes are *not* rare, but I am not escaping them.)
-  String::size_type maxsize = length * 2 + 3; // allescaped+quotes+NULL
   String result;
-  result.reserve(maxsize); // to avoid lots of mallocs
-  result += "\"";
-  char const* end = value + length;
-  for (const char* c = value; c != end; ++c) {
-    switch (*c) {
-    case '\"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    // case '/':
-    // Even though \/ is considered a legal escape in JSON, a bare
-    // slash is also legal, so I see no reason to escape it.
-    // (I hope I am not misunderstanding something.)
-    // blep notes: actually escaping \/ may be useful in javascript to avoid </
-    // sequence.
-    // Should add a flag to allow this compatibility mode and prevent this
-    // sequence from occurring.
-    default: {
-      if (emitUTF8) {
-        // Even in UTF-8 mode, C0 controls (0x00-0x1F) must be escaped:
-        // a raw control byte makes the output invalid JSON that jsoncpp
-        // itself cannot read back (upstream #1178). The short escapes for
-        // \b \f \n \r \t were already handled by the switch above.
-        unsigned codepoint = static_cast<unsigned char>(*c);
-        if (codepoint < 0x20) {
-          result += "\\u";
-          result += toHex16Bit(codepoint);
-        } else {
-          result += *c;
-        }
-      } else {
-        unsigned int codepoint = utf8ToCodepoint(c, end);
-        const unsigned int FIRST_NON_CONTROL_CODEPOINT = 0x20;
-        const unsigned int LAST_NON_CONTROL_CODEPOINT = 0x7F;
-        const unsigned int FIRST_SURROGATE_PAIR_CODEPOINT = 0x10000;
-        // don't escape non-control characters
-        // (short escape sequence are applied above)
-        if (FIRST_NON_CONTROL_CODEPOINT <= codepoint &&
-            codepoint <= LAST_NON_CONTROL_CODEPOINT) {
-          result += static_cast<char>(codepoint);
-        } else if (codepoint <
-                   FIRST_SURROGATE_PAIR_CODEPOINT) { // codepoint is in Basic
-                                                     // Multilingual Plane
-          result += "\\u";
-          result += toHex16Bit(codepoint);
-        } else { // codepoint is not in Basic Multilingual Plane
-                 // convert to surrogate pair first
-          codepoint -= FIRST_SURROGATE_PAIR_CODEPOINT;
-          result += "\\u";
-          result += toHex16Bit((codepoint >> 10) + 0xD800);
-          result += "\\u";
-          result += toHex16Bit((codepoint & 0x3FF) + 0xDC00);
-        }
-      }
-    } break;
-    }
-  }
-  result += "\"";
+  result.reserve(static_cast<size_t>(length) + 2);
+  StringSink sink(result);
+  writeQuotedStringToSink(sink, value, length, emitUTF8);
   return result;
 }
 
@@ -386,19 +485,21 @@ String FastWriter::write(const Value& root) {
 }
 
 void FastWriter::writeValue(const Value& value) {
+  StringSink sink(document_);
   switch (value.type()) {
   case nullValue:
     if (!dropNullPlaceholders_)
-      document_ += "null";
+      document_.append("null", 4);
     break;
   case intValue:
-    document_ += valueToString(value.asLargestInt());
+    writeIntToSink(sink, value.asLargestInt());
     break;
   case uintValue:
-    document_ += valueToString(value.asLargestUInt());
+    writeUIntToSink(sink, value.asLargestUInt());
     break;
   case realValue:
-    document_ += valueToString(value.asDouble());
+    writeDoubleToSink(sink, value.asDouble(), false,
+                      Value::defaultRealPrecision, significantDigits);
     break;
   case stringValue: {
     // Is NULL possible for value.string_? No.
@@ -406,36 +507,48 @@ void FastWriter::writeValue(const Value& value) {
     char const* end;
     bool ok = value.getString(&str, &end);
     if (ok)
-      document_ += valueToQuotedStringN(str, static_cast<unsigned>(end - str));
+      writeQuotedStringToSink(sink, str, static_cast<unsigned>(end - str),
+                              false);
     break;
   }
   case booleanValue:
-    document_ += valueToString(value.asBool());
+    if (value.asBool())
+      document_.append("true", 4);
+    else
+      document_.append("false", 5);
     break;
   case arrayValue: {
-    document_ += '[';
-    ArrayIndex size = value.size();
-    for (ArrayIndex index = 0; index < size; ++index) {
-      if (index > 0)
-        document_ += ',';
-      writeValue(value[index]);
+    document_.push_back('[');
+    bool first = true;
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      if (!first)
+        document_.push_back(',');
+      first = false;
+      writeValue(*it);
     }
-    document_ += ']';
+    document_.push_back(']');
   } break;
   case objectValue: {
-    Value::Members members(value.getMemberNames());
-    document_ += '{';
-    for (Value::Members::const_iterator it = members.begin();
-         it != members.end(); ++it) {
-      const String& name = *it;
-      if (it != members.begin())
-        document_ += ',';
-      document_ += valueToQuotedStringN(name.data(),
-                                        static_cast<unsigned>(name.length()));
-      document_ += yamlCompatibilityEnabled_ ? ": " : ":";
-      writeValue(value[name]);
+    document_.push_back('{');
+    bool first = true;
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      if (!first)
+        document_.push_back(',');
+      first = false;
+      char const* end = JSONCPP_NULL;
+      char const* name = it.memberName(&end);
+      if (name)
+        writeQuotedStringToSink(sink, name, static_cast<unsigned>(end - name),
+                                false);
+      if (yamlCompatibilityEnabled_)
+        document_.append(": ", 2);
+      else
+        document_.push_back(':');
+      writeValue(*it);
     }
-    document_ += '}';
+    document_.push_back('}');
   } break;
   }
 }
@@ -489,26 +602,31 @@ void StyledWriter::writeValue(const Value& value) {
     writeArrayValue(value);
     break;
   case objectValue: {
-    Value::Members members(value.getMemberNames());
-    if (members.empty())
+    if (value.empty())
       pushValue("{}");
     else {
       writeWithIndent("{");
       indent();
-      Value::Members::const_iterator it = members.begin();
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        const String& name = *it;
-        const Value& childValue = value[name];
+        char const* nameEnd = JSONCPP_NULL;
+        char const* name = it.memberName(&nameEnd);
+        const Value& childValue = *it;
         writeCommentBeforeValue(childValue);
-        writeWithIndent(
-            valueToQuotedStringN(name.c_str(), static_cast<unsigned>(name.length())));
-        document_ += " : ";
+        writeIndent();
+        if (name) {
+          StringSink sink(document_);
+          writeQuotedStringToSink(
+              sink, name, static_cast<unsigned>(nameEnd - name), false);
+        }
+        document_.append(" : ", 3);
         writeValue(childValue);
-        if (++it == members.end()) {
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
-        document_ += ',';
+        document_.push_back(',');
         writeCommentAfterValueOnSameLine(childValue);
       }
       unindent();
@@ -529,8 +647,10 @@ void StyledWriter::writeArrayValue(const Value& value) {
       indent();
       bool hasChildValue = !childValues_.empty();
       unsigned index = 0;
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        const Value& childValue = value[index];
+        const Value& childValue = *it;
         writeCommentBeforeValue(childValue);
         if (hasChildValue)
           writeWithIndent(childValues_[index]);
@@ -538,7 +658,8 @@ void StyledWriter::writeArrayValue(const Value& value) {
           writeIndent();
           writeValue(childValue);
         }
-        if (++index == size) {
+        ++index;
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
@@ -565,8 +686,9 @@ bool StyledWriter::isMultilineArray(const Value& value) {
   ArrayIndex const size = value.size();
   bool isMultiLine = size * 3 >= rightMargin_;
   childValues_.clear();
-  for (ArrayIndex index = 0; index < size && !isMultiLine; ++index) {
-    const Value& childValue = value[index];
+  for (Value::const_iterator it = value.begin(), itEnd = value.end();
+       it != itEnd && !isMultiLine; ++it) {
+    const Value& childValue = *it;
     isMultiLine = ((childValue.isArray() || childValue.isObject()) &&
                    !childValue.empty());
   }
@@ -575,12 +697,14 @@ bool StyledWriter::isMultilineArray(const Value& value) {
     childValues_.reserve(size);
     addChildValues_ = true;
     ArrayIndex lineLength = 4 + (size - 1) * 2; // '[ ' + ', '*n + ' ]'
-    for (ArrayIndex index = 0; index < size; ++index) {
-      if (hasCommentForValue(value[index])) {
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      const Value& childValue = *it;
+      if (hasCommentForValue(childValue)) {
         isMultiLine = true;
       }
-      writeValue(value[index]);
-      lineLength += static_cast<ArrayIndex>(childValues_[index].length());
+      writeValue(childValue);
+      lineLength += static_cast<ArrayIndex>(childValues_.back().length());
     }
     addChildValues_ = false;
     isMultiLine = isMultiLine || lineLength >= rightMargin_;
@@ -709,22 +833,24 @@ void StyledStreamWriter::writeValue(const Value& value) {
     writeArrayValue(value);
     break;
   case objectValue: {
-    Value::Members members(value.getMemberNames());
-    if (members.empty())
+    if (value.empty())
       pushValue("{}");
     else {
       writeWithIndent("{");
       indent();
-      Value::Members::const_iterator it = members.begin();
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        const String& name = *it;
-        const Value& childValue = value[name];
+        char const* nameEnd = JSONCPP_NULL;
+        char const* name = it.memberName(&nameEnd);
+        const Value& childValue = *it;
         writeCommentBeforeValue(childValue);
-        writeWithIndent(
-            valueToQuotedStringN(name.c_str(), static_cast<unsigned>(name.length())));
+        writeWithIndent(name ? valueToQuotedStringN(
+                                   name, static_cast<unsigned>(nameEnd - name))
+                             : String());
         *document_ << " : ";
         writeValue(childValue);
-        if (++it == members.end()) {
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
@@ -749,8 +875,10 @@ void StyledStreamWriter::writeArrayValue(const Value& value) {
       indent();
       bool hasChildValue = !childValues_.empty();
       unsigned index = 0;
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        const Value& childValue = value[index];
+        const Value& childValue = *it;
         writeCommentBeforeValue(childValue);
         if (hasChildValue)
           writeWithIndent(childValues_[index]);
@@ -761,7 +889,8 @@ void StyledStreamWriter::writeArrayValue(const Value& value) {
           writeValue(childValue);
           indented_ = false;
         }
-        if (++index == size) {
+        ++index;
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
@@ -788,8 +917,9 @@ bool StyledStreamWriter::isMultilineArray(const Value& value) {
   ArrayIndex const size = value.size();
   bool isMultiLine = size * 3 >= rightMargin_;
   childValues_.clear();
-  for (ArrayIndex index = 0; index < size && !isMultiLine; ++index) {
-    const Value& childValue = value[index];
+  for (Value::const_iterator it = value.begin(), itEnd = value.end();
+       it != itEnd && !isMultiLine; ++it) {
+    const Value& childValue = *it;
     isMultiLine = ((childValue.isArray() || childValue.isObject()) &&
                    !childValue.empty());
   }
@@ -798,12 +928,14 @@ bool StyledStreamWriter::isMultilineArray(const Value& value) {
     childValues_.reserve(size);
     addChildValues_ = true;
     ArrayIndex lineLength = 4 + (size - 1) * 2; // '[ ' + ', '*n + ' ]'
-    for (ArrayIndex index = 0; index < size; ++index) {
-      if (hasCommentForValue(value[index])) {
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      const Value& childValue = *it;
+      if (hasCommentForValue(childValue)) {
         isMultiLine = true;
       }
-      writeValue(value[index]);
-      lineLength += static_cast<ArrayIndex>(childValues_[index].length());
+      writeValue(childValue);
+      lineLength += static_cast<ArrayIndex>(childValues_.back().length());
     }
     addChildValues_ = false;
     isMultiLine = isMultiLine || lineLength >= rightMargin_;
@@ -895,14 +1027,18 @@ struct BuiltStyledStreamWriter : public StreamWriter {
                           bool emitUTF8, unsigned int precision,
                           PrecisionType precisionType);
   int write(Value const& root, OStream* sout) JSONCPP_OVERRIDE;
+  void writeToString(Value const& root, String& out);
 
 private:
+  void writeRoot(Value const& root);
   void writeValue(Value const& value);
   void writeArrayValue(Value const& value);
   bool isMultilineArray(Value const& value);
   void pushValue(String const& value);
+  void pushValueCStr(const char* value, size_t len);
   void writeIndent();
   void writeWithIndent(String const& value);
+  void writeWithIndentCStr(const char* value, size_t len);
   void indent();
   void unindent();
   void writeCommentBeforeValue(Value const& root);
@@ -925,6 +1061,7 @@ private:
   bool emitUTF8_ : 1;
   unsigned int precision_;
   PrecisionType precisionType_;
+  WriterOutput out_;
 };
 BuiltStyledStreamWriter::BuiltStyledStreamWriter(
     String indentation, CommentStyle::Enum cs, String colonSymbol,
@@ -937,8 +1074,7 @@ BuiltStyledStreamWriter::BuiltStyledStreamWriter(
       addChildValues_(false), indented_(false),
       useSpecialFloats_(useSpecialFloats), emitUTF8_(emitUTF8),
       precision_(precision), precisionType_(precisionType) {}
-int BuiltStyledStreamWriter::write(Value const& root, OStream* sout) {
-  sout_ = sout;
+void BuiltStyledStreamWriter::writeRoot(Value const& root) {
   addChildValues_ = false;
   indented_ = true;
   indentString_.clear();
@@ -948,9 +1084,22 @@ int BuiltStyledStreamWriter::write(Value const& root, OStream* sout) {
   indented_ = true;
   writeValue(root);
   writeCommentAfterValueOnSameLine(root);
-  *sout_ << endingLineFeedSymbol_;
+  out_.append(endingLineFeedSymbol_);
+  out_.flush();
+}
+int BuiltStyledStreamWriter::write(Value const& root, OStream* sout) {
+  sout_ = sout;
+  out_.attachStream(sout);
+  writeRoot(root);
+  out_.attachStream(JSONCPP_NULL);
   sout_ = JSONCPP_NULL;
   return 0;
+}
+void BuiltStyledStreamWriter::writeToString(Value const& root, String& out) {
+  sout_ = JSONCPP_NULL;
+  out_.attachString(&out);
+  writeRoot(root);
+  out_.attachString(JSONCPP_NULL);
 }
 void BuiltStyledStreamWriter::writeValue(Value const& value) {
   switch (value.type()) {
@@ -958,58 +1107,87 @@ void BuiltStyledStreamWriter::writeValue(Value const& value) {
     pushValue(nullSymbol_);
     break;
   case intValue:
-    pushValue(valueToString(value.asLargestInt()));
+    if (addChildValues_) {
+      childValues_.push_back(valueToString(value.asLargestInt()));
+    } else {
+      writeIntToSink(out_, value.asLargestInt());
+    }
     break;
   case uintValue:
-    pushValue(valueToString(value.asLargestUInt()));
+    if (addChildValues_) {
+      childValues_.push_back(valueToString(value.asLargestUInt()));
+    } else {
+      writeUIntToSink(out_, value.asLargestUInt());
+    }
     break;
   case realValue:
-    pushValue(valueToString(value.asDouble(), useSpecialFloats_, precision_,
-                            precisionType_));
+    if (addChildValues_) {
+      childValues_.push_back(valueToString(value.asDouble(), useSpecialFloats_,
+                                           precision_, precisionType_));
+    } else {
+      writeDoubleToSink(out_, value.asDouble(), useSpecialFloats_, precision_,
+                        precisionType_);
+    }
     break;
   case stringValue: {
     // Is NULL is possible for value.string_? No.
     char const* str;
     char const* end;
     bool ok = value.getString(&str, &end);
-    if (ok)
-      pushValue(valueToQuotedStringN(str, static_cast<unsigned>(end - str),
-                                     emitUTF8_));
-    else
-      pushValue("");
+    if (ok) {
+      if (addChildValues_) {
+        childValues_.push_back(valueToQuotedStringN(
+            str, static_cast<unsigned>(end - str), emitUTF8_));
+      } else {
+        writeQuotedStringToSink(out_, str, static_cast<unsigned>(end - str),
+                                emitUTF8_);
+      }
+    } else if (addChildValues_) {
+      childValues_.push_back(String());
+    }
     break;
   }
   case booleanValue:
-    pushValue(valueToString(value.asBool()));
+    if (value.asBool())
+      pushValueCStr("true", 4);
+    else
+      pushValueCStr("false", 5);
     break;
   case arrayValue:
     writeArrayValue(value);
     break;
   case objectValue: {
-    Value::Members members(value.getMemberNames());
-    if (members.empty())
-      pushValue("{}");
+    if (value.empty())
+      pushValueCStr("{}", 2);
     else {
-      writeWithIndent("{");
+      writeWithIndentCStr("{", 1);
       indent();
-      Value::Members::const_iterator it = members.begin();
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        String const& name = *it;
-        Value const& childValue = value[name];
+        char const* nameEnd = JSONCPP_NULL;
+        char const* name = it.memberName(&nameEnd);
+        Value const& childValue = *it;
         writeCommentBeforeValue(childValue);
-        writeWithIndent(valueToQuotedStringN(
-            name.data(), static_cast<unsigned>(name.length()), emitUTF8_));
-        *sout_ << colonSymbol_;
+        if (!indented_)
+          writeIndent();
+        if (name) {
+          writeQuotedStringToSink(out_, name,
+                                  static_cast<unsigned>(nameEnd - name),
+                                  emitUTF8_);
+        }
+        indented_ = false;
+        out_.append(colonSymbol_);
         writeValue(childValue);
-        if (++it == members.end()) {
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
-        *sout_ << ",";
+        out_.push(',');
         writeCommentAfterValueOnSameLine(childValue);
       }
       unindent();
-      writeWithIndent("}");
+      writeWithIndentCStr("}", 1);
     }
   } break;
   }
@@ -1018,16 +1196,32 @@ void BuiltStyledStreamWriter::writeValue(Value const& value) {
 void BuiltStyledStreamWriter::writeArrayValue(Value const& value) {
   unsigned size = value.size();
   if (size == 0)
-    pushValue("[]");
-  else {
+    pushValueCStr("[]", 2);
+  else if (indentation_.empty() && cs_ == CommentStyle::None &&
+           !addChildValues_) {
+    // Compact mode: emit elements directly without multiline probing or
+    // intermediate childValues_ buffering.
+    out_.push('[');
+    bool first = true;
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      if (!first)
+        out_.push(',');
+      first = false;
+      writeValue(*it);
+    }
+    out_.push(']');
+  } else {
     bool isMultiLine = (cs_ == CommentStyle::All) || isMultilineArray(value);
     if (isMultiLine) {
-      writeWithIndent("[");
+      writeWithIndentCStr("[", 1);
       indent();
       bool hasChildValue = !childValues_.empty();
       unsigned index = 0;
+      Value::const_iterator it = value.begin();
+      Value::const_iterator const itEnd = value.end();
       for (;;) {
-        Value const& childValue = value[index];
+        Value const& childValue = *it;
         writeCommentBeforeValue(childValue);
         if (hasChildValue)
           writeWithIndent(childValues_[index]);
@@ -1038,29 +1232,34 @@ void BuiltStyledStreamWriter::writeArrayValue(Value const& value) {
           writeValue(childValue);
           indented_ = false;
         }
-        if (++index == size) {
+        ++index;
+        if (++it == itEnd) {
           writeCommentAfterValueOnSameLine(childValue);
           break;
         }
-        *sout_ << ",";
+        out_.push(',');
         writeCommentAfterValueOnSameLine(childValue);
       }
       unindent();
-      writeWithIndent("]");
+      writeWithIndentCStr("]", 1);
     } else // output on a single line
     {
       assert(childValues_.size() == size);
-      *sout_ << "[";
+      out_.push('[');
       if (!indentation_.empty())
-        *sout_ << " ";
+        out_.push(' ');
       for (unsigned index = 0; index < size; ++index) {
-        if (index > 0)
-          *sout_ << ((!indentation_.empty()) ? ", " : ",");
-        *sout_ << childValues_[index];
+        if (index > 0) {
+          if (!indentation_.empty())
+            out_.append(", ", 2);
+          else
+            out_.push(',');
+        }
+        out_.append(childValues_[index]);
       }
       if (!indentation_.empty())
-        *sout_ << " ";
-      *sout_ << "]";
+        out_.push(' ');
+      out_.push(']');
     }
   }
 }
@@ -1069,8 +1268,9 @@ bool BuiltStyledStreamWriter::isMultilineArray(Value const& value) {
   ArrayIndex const size = value.size();
   bool isMultiLine = size * 3 >= rightMargin_;
   childValues_.clear();
-  for (ArrayIndex index = 0; index < size && !isMultiLine; ++index) {
-    Value const& childValue = value[index];
+  for (Value::const_iterator it = value.begin(), itEnd = value.end();
+       it != itEnd && !isMultiLine; ++it) {
+    Value const& childValue = *it;
     isMultiLine = ((childValue.isArray() || childValue.isObject()) &&
                    !childValue.empty());
   }
@@ -1079,12 +1279,14 @@ bool BuiltStyledStreamWriter::isMultilineArray(Value const& value) {
     childValues_.reserve(size);
     addChildValues_ = true;
     ArrayIndex lineLength = 4 + (size - 1) * 2; // '[ ' + ', '*n + ' ]'
-    for (ArrayIndex index = 0; index < size; ++index) {
-      if (hasCommentForValue(value[index])) {
+    for (Value::const_iterator it = value.begin(), itEnd = value.end();
+         it != itEnd; ++it) {
+      Value const& childValue = *it;
+      if (hasCommentForValue(childValue)) {
         isMultiLine = true;
       }
-      writeValue(value[index]);
-      lineLength += static_cast<ArrayIndex>(childValues_[index].length());
+      writeValue(childValue);
+      lineLength += static_cast<ArrayIndex>(childValues_.back().length());
     }
     addChildValues_ = false;
     isMultiLine = isMultiLine || lineLength >= rightMargin_;
@@ -1093,10 +1295,14 @@ bool BuiltStyledStreamWriter::isMultilineArray(Value const& value) {
 }
 
 void BuiltStyledStreamWriter::pushValue(String const& value) {
+  pushValueCStr(value.data(), value.size());
+}
+
+void BuiltStyledStreamWriter::pushValueCStr(const char* value, size_t len) {
   if (addChildValues_)
-    childValues_.push_back(value);
+    childValues_.push_back(String(value, len));
   else
-    *sout_ << value;
+    out_.append(value, len);
 }
 
 void BuiltStyledStreamWriter::writeIndent() {
@@ -1107,14 +1313,20 @@ void BuiltStyledStreamWriter::writeIndent() {
 
   if (!indentation_.empty()) {
     // In this case, drop newlines too.
-    *sout_ << '\n' << indentString_;
+    out_.push('\n');
+    out_.append(indentString_);
   }
 }
 
 void BuiltStyledStreamWriter::writeWithIndent(String const& value) {
+  writeWithIndentCStr(value.data(), value.size());
+}
+
+void BuiltStyledStreamWriter::writeWithIndentCStr(const char* value,
+                                                  size_t len) {
   if (!indented_)
     writeIndent();
-  *sout_ << value;
+  out_.append(value, len);
   indented_ = false;
 }
 
@@ -1136,10 +1348,10 @@ void BuiltStyledStreamWriter::writeCommentBeforeValue(Value const& root) {
   const String& comment = root.getComment(commentBefore);
   String::const_iterator iter = comment.begin();
   while (iter != comment.end()) {
-    *sout_ << *iter;
+    out_.push(*iter);
     if (*iter == '\n' && ((iter + 1) != comment.end() && *(iter + 1) == '/'))
       // writeIndent();  // would write extra newline
-      *sout_ << indentString_;
+      out_.append(indentString_);
     ++iter;
   }
   indented_ = false;
@@ -1149,12 +1361,14 @@ void BuiltStyledStreamWriter::writeCommentAfterValueOnSameLine(
     Value const& root) {
   if (cs_ == CommentStyle::None)
     return;
-  if (root.hasComment(commentAfterOnSameLine))
-    *sout_ << " " + root.getComment(commentAfterOnSameLine);
+  if (root.hasComment(commentAfterOnSameLine)) {
+    out_.push(' ');
+    out_.append(root.getComment(commentAfterOnSameLine));
+  }
 
   if (root.hasComment(commentAfter)) {
     writeIndent();
-    *sout_ << root.getComment(commentAfter);
+    out_.append(root.getComment(commentAfter));
   }
 }
 
@@ -1174,7 +1388,7 @@ StreamWriter::Factory::~Factory() {}
 StreamWriterBuilder::StreamWriterBuilder() { setDefaults(&settings_); }
 StreamWriterBuilder::~StreamWriterBuilder() {}
 StreamWriter* StreamWriterBuilder::newStreamWriter() const {
-  const String indentation = settings_["indentation"].asString();
+  String indentation = settings_["indentation"].asString();
   const String cs_str = settings_["commentStyle"].asString();
   const String pt_str = settings_["precisionType"].asString();
   const bool eyc = settings_["enableYAMLCompatibility"].asBool();
@@ -1211,9 +1425,10 @@ StreamWriter* StreamWriterBuilder::newStreamWriter() const {
   if (pre > 17)
     pre = 17;
   String endingLineFeedSymbol;
-  return new BuiltStyledStreamWriter(indentation, cs, colonSymbol, nullSymbol,
-                                     endingLineFeedSymbol, usf, emitUTF8, pre,
-                                     precisionType);
+  return new BuiltStyledStreamWriter(
+      JSONCPP_MOVE(indentation), cs, JSONCPP_MOVE(colonSymbol),
+      JSONCPP_MOVE(nullSymbol), JSONCPP_MOVE(endingLineFeedSymbol), usf,
+      emitUTF8, pre, precisionType);
 }
 static void getValidWriterKeys(std::set<String>* valid_keys) {
   valid_keys->clear();
@@ -1261,8 +1476,17 @@ void StreamWriterBuilder::setDefaults(Json::Value* settings) {
 }
 
 String writeString(StreamWriter::Factory const& factory, Value const& root) {
-  OStringStream sout;
   StreamWriterPtr const writer(factory.newStreamWriter());
+#if defined(_CPPRTTI) || defined(__GXX_RTTI)
+  if (BuiltStyledStreamWriter* built =
+          dynamic_cast<BuiltStyledStreamWriter*>(writer)) {
+    String out;
+    built->writeToString(root, out);
+    delete writer;
+    return out;
+  }
+#endif
+  OStringStream sout;
   writer->write(root, &sout);
   delete writer;
   return sout.str();

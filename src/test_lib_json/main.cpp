@@ -13,6 +13,7 @@
 #include "fuzz.h"
 #include "jsontest.h"
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iomanip>
@@ -4314,6 +4315,87 @@ JSONTEST_FIXTURE_LOCAL(ReaderTest, bareMinusIsNotANumber) {
              "* Line 1, Column 2\n  '-' is not a number.\n");
 }
 #endif // JSONCPP_CXX_STD_11
+
+// Local fix: the zero-allocation fast path must stay bit-exact with strtod.
+// These literals are chosen to be sensitive to double rounding (x87 excess
+// precision), to mantissa-accumulator overflow (JSON_NO_INT64) and to the
+// exactness boundary (15 significant digits, |exp10| <= 22).
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseDoubleIsExactlyRounded) {
+  struct Case {
+    const char* literal;
+  };
+  static const Case cases[] = {
+      {"208387165.702482"},
+      {"85002827051722500000000000000"},
+      {"561712594.424447"},
+      {"0.002877"},
+      {"1.038165114"},
+      {"-00.00052745"},
+      {"123456789012345.6"},
+      {"0.0001"},
+      {"1e22"},
+      {"1e-22"},
+  };
+  Json::CharReaderBuilder b;
+  for (unsigned int c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    Json::Value root;
+    Json::String errs;
+    CharReaderPtr reader(b.newCharReader());
+    char const* lit = cases[c].literal;
+    bool ok = reader->parse(lit, lit + std::strlen(lit), &root, &errs);
+    JSONTEST_ASSERT(ok);
+    JSONTEST_ASSERT(errs.empty());
+    // Unqualified: C++98-era libstdc++ does not put strtod in namespace std.
+    double const expected = strtod(lit, JSONCPP_NULL);
+    JSONTEST_ASSERT_EQUAL(expected, root.asDouble());
+    delete reader;
+  }
+}
+
+// Total underflow to zero ("1e-999") is rejected uniformly on every CRT even
+// though libstdc++'s iostream used to accept it as 0.0. Subnormals stay
+// accepted (see subnormalIsPreserved above).
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, totalUnderflowIsRejected) {
+  Json::CharReaderBuilder b;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+  char const doc[] = "[-9.0e-400]";
+  bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
+  JSONTEST_ASSERT(!ok);
+  JSONTEST_ASSERT(errs.find("is not a number") != Json::String::npos);
+  delete reader;
+}
+
+// An empty key followed by a trailing comma used to be accepted by the
+// deprecated Reader because "no member yet" was detected via name.empty().
+// With allowTrailingCommas disabled it must be rejected.
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, emptyKeyTrailingCommaRejected) {
+  Json::CharReaderBuilder b;
+  b.settings_["allowTrailingCommas"] = false;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+  char const doc[] = "{\"\":1,}";
+  bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
+  JSONTEST_ASSERT(!ok);
+  delete reader;
+}
+
+// With rejectDupKeys the duplicate-key error keeps its original position and
+// message even when the document also has a syntax error right after the key.
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, rejectDupKeysErrorPrecedesColonError) {
+  Json::CharReaderBuilder b;
+  b.strictMode(&b.settings_);
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+  char const doc[] = "{\"a\":1,\"a\"}";
+  bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
+  JSONTEST_ASSERT(!ok);
+  JSONTEST_ASSERT(errs.find("Duplicate key: 'a'") != Json::String::npos);
+  delete reader;
+}
 
 // Default stackLimit is 256. N nested objects make nodes_.size() reach N+1
 // (parse() pushes the root once) and the limit check uses ">", so 255 levels
