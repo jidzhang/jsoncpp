@@ -15,6 +15,12 @@ REM  Toolchain roots come from MINGW12_HOME when set, otherwise D:\dev\MinGW-12.
 REM ===========================================================================
 setlocal
 cd /d "%~dp0"
+REM dist/ and src-flat/ are generated trees; rebuild them from src/lib_json.
+call "%~dp0gen_copies.bat"
+if errorlevel 1 (
+  echo [ERROR] gen_copies.bat failed
+  exit /b 1
+)
 set ROOT=%cd%
 set OUT=%ROOT%\_test_extra
 

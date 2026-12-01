@@ -1,7 +1,8 @@
 @echo off
 REM ===========================================================================
-REM  Test the AMALGAMATED dist/jsoncpp.cpp (fixed in place) with the official
-REM  test_lib_json. Validates the dist/ release build.
+REM  Test the AMALGAMATED dist/jsoncpp.cpp with the official test_lib_json.
+REM  dist/ is generated, not tracked: it is rebuilt from the source copy by
+REM  gen_copies.bat at the start of this gate.
 REM ===========================================================================
 setlocal
 call "C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
@@ -10,6 +11,11 @@ if errorlevel 1 (
   exit /b 1
 )
 cd /d "%~dp0"
+call "%~dp0gen_copies.bat" dist
+if errorlevel 1 (
+  echo [ERROR] gen_copies.bat dist failed
+  exit /b 1
+)
 set ROOT=%cd%
 set OUT=%ROOT%\_test_dist
 

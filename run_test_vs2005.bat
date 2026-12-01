@@ -9,6 +9,12 @@ REM  rejects /Fo<prefix> when several source files are given.
 REM ===========================================================================
 setlocal
 cd /d "%~dp0"
+REM dist/ and src-flat/ are generated trees; rebuild them from src/lib_json.
+call "%~dp0gen_copies.bat"
+if errorlevel 1 (
+  echo [ERROR] gen_copies.bat failed
+  exit /b 1
+)
 set ROOT=%cd%
 set OUT=%ROOT%\_test_vs2005
 set CLFLAGS=/nologo /EHsc /W3 /MTd /D_CRT_SECURE_NO_WARNINGS

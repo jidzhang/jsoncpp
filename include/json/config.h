@@ -12,13 +12,12 @@
 #include <sstream>
 #include <string>
 
-#if (defined(_MSC_VER) && _MSC_VER >= 1900) ||                                 \
-    (defined(__GNUC__) && __cplusplus >= 201103L) ||                           \
-    (defined(__clang__) && __clang_major__ == 3 && __clang_minor__ >= 3)
-
-#define JSONCPP_CXX_STD_11 1
-#else
-#define JSONCPP_CXX_STD_11 0
+// JSONCPP_CXX_STD_11 is detected in allocator.h (the first user of the C++11
+// features, and the header an amalgamation emits first); config.h only consumes
+// it. In an amalgamated build allocator.h has already been emitted, so the
+// include is skipped.
+#if !defined(JSON_IS_AMALGAMATION)
+#include "allocator.h"
 #endif
 
 #if JSONCPP_CXX_STD_11
@@ -132,9 +131,6 @@ extern JSON_API int msvc_pre1900_c99_snprintf(char* outBuf, size_t size,
 #endif
 
 #if !defined(JSON_IS_AMALGAMATION)
-#if JSONCPP_CXX_STD_11
-#include "allocator.h"
-#endif
 #include "version.h"
 
 #endif // if !defined(JSON_IS_AMALGAMATION)

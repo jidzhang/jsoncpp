@@ -51,6 +51,25 @@ The JsonCpp port in vcpkg is kept up to date by Microsoft team members and commu
 ### Amalgamated source
 https://github.com/open-source-parsers/jsoncpp/wiki/Amalgamated-(Possibly-outdated)
 
+### Generated trees (`dist/` and `src-flat/`)
+
+`dist/jsoncpp.cpp` + `dist/json/json.h` + `dist/json/json-forwards.h` (the
+amalgamated release) and `src-flat/json/` (the same code with local `"./x.h"`
+includes, so it builds without any `-I`) are **generated** from `src/lib_json/`
+and `include/json/`. They are not tracked by git, and must not be edited by
+hand. Rebuild them with:
+
+    gen_copies.bat               # both trees
+    gen_copies.bat dist          # dist/ only
+    gen_copies.bat flat          # src-flat/ only
+    python -I _copies_check.py   # verify the generated trees against the source
+
+`gen_copies.bat` locates a Python 3 interpreter itself; `python gen_copies.py
+[dist|flat]` is the equivalent direct call. The test scripts
+(`run_test_dist.bat`, `run_test_flat.bat`, `run_test_oldgcc.bat`,
+`run_test_vs2005.bat`, `run_test_extra.bat`) run the generator themselves, so
+this is only needed when you want the trees standalone.
+
 ### The Meson Build System
 If you are using the [Meson Build System](http://mesonbuild.com), then you can get a wrap file by downloading it from [Meson WrapDB](https://wrapdb.mesonbuild.com/jsoncpp), or simply use `meson wrap install jsoncpp`.
 

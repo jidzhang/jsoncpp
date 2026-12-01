@@ -1,6 +1,7 @@
 # This is only for jsoncpp developers/contributors.
 # We use this to sign releases, generate documentation, etc.
 VER?=$(shell cat version.txt)
+PYTHON?=python3
 
 default:
 	@echo "VER=${VER}"
@@ -19,17 +20,19 @@ build:
 	cd build/debug; cmake -DCMAKE_BUILD_TYPE=debug -DBUILD_SHARED_LIBS=ON -G "Unix Makefiles" ../..
 	make -C build/debug
 
-# Currently, this depends on include/json/version.h generated
-# by cmake.
+# dist/ and src-flat/ are generated from src/lib_json + include/json, so both
+# are rebuilt here before compiling them; _copies_check.py then verifies that
+# the generated trees still match the source copy.
 test-amalgamate:
-	python2.7 amalgamate.py
-	python3.4 amalgamate.py
-	cd dist; gcc -I. -c jsoncpp.cpp
+	$(PYTHON) gen_copies.py
+	cd dist && gcc -I. -c jsoncpp.cpp
+	cd src-flat/json && gcc -I. -c json_reader.cpp json_value.cpp json_writer.cpp
+	$(PYTHON) -I _copies_check.py
 
 valgrind:
 	valgrind --error-exitcode=42 --leak-check=full ./build/debug/src/test_lib_json/jsoncpp_test
 
 clean:
-	\rm -rf *.gz *.asc dist/
+	\rm -rf *.gz *.asc dist/ src-flat/
 
 .PHONY: build

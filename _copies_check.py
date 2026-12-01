@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Compare the three library copies after stripping comments and whitespace.
+"""Verify the generated trees against the single source copy.
+
+`dist/` and `src-flat/` are produced by `gen_copies.py` from `src/lib_json/` and
+`include/json/`; this compares them after stripping comments and whitespace, so
+a DIFF means the generator is broken or a generated file was edited by hand
+(never do that -- re-run gen_copies.bat instead).
 
 Usage: python -I _copies_check.py
 Prints SAME/DIFF per file; exit code 1 if any DIFF.
@@ -66,7 +71,8 @@ def strip_comments(text):
 # place; drop it so whole-file comparison is about content, not ordering.
 CXX11_BLOCK = re.compile(
     r'\(defined\(__GNUC__\)&&__cplusplus>=201103L\)\|\|'
-    r'\(defined\(__clang__\)&&__clang_major__==3&&__clang_minor__>=3\)')
+    r'\(defined\(__clang__\)&&__cplusplus>=201103L&&'
+    r'\(__clang_major__>3\|\|\(__clang_major__==3&&__clang_minor__>=3\)\)\)')
 
 
 # String/char literals, after comment stripping and # line removal.

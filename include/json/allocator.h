@@ -5,6 +5,23 @@
 
 #ifndef JSON_ALLOCATOR_H_INCLUDED
 #define JSON_ALLOCATOR_H_INCLUDED
+
+// C++11 feature detection. It lives here because this header is the first user
+// of the C++11 features and must also work when it is the first thing an
+// amalgamation emits (amalgamate.py emits allocator.h before config.h, and
+// config.h consumes JSONCPP_CXX_STD_11), so it cannot depend on config.h.
+#if !defined(JSONCPP_CXX_STD_11)
+#if (defined(_MSC_VER) && _MSC_VER >= 1900) ||                                 \
+    (defined(__GNUC__) && __cplusplus >= 201103L) ||                           \
+    (defined(__clang__) && __cplusplus >= 201103L &&                           \
+     (__clang_major__ > 3 || (__clang_major__ == 3 && __clang_minor__ >= 3)))
+
+#define JSONCPP_CXX_STD_11 1
+#else
+#define JSONCPP_CXX_STD_11 0
+#endif
+#endif // if !defined(JSONCPP_CXX_STD_11)
+
 #if JSONCPP_CXX_STD_11
 
 #include <cstring>

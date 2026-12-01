@@ -17,6 +17,12 @@ REM  space-separated list of labels (e.g. "MinGW-12") to run a subset.
 REM ===========================================================================
 setlocal
 cd /d "%~dp0"
+REM dist/ and src-flat/ are generated trees; rebuild them from src/lib_json.
+call "%~dp0gen_copies.bat"
+if errorlevel 1 (
+  echo [ERROR] gen_copies.bat failed
+  exit /b 1
+)
 set ROOT=%cd%
 set OUT=%ROOT%\_test_oldgcc
 set FLAGS=-Wall -Wconversion -Wshadow -Wextra
