@@ -387,7 +387,7 @@ static inline void writeUnicodeEscape(char* dst, unsigned int x) {
 
 template <typename Sink>
 static void writeQuotedStringToSink(Sink& sink, const char* value,
-                                    unsigned length, bool emitUTF8) {
+                                    size_t length, bool emitUTF8) {
   if (value == JSONCPP_NULL)
     return;
 
@@ -462,19 +462,23 @@ static void writeQuotedStringToSink(Sink& sink, const char* value,
   sink.push('\"');
 }
 
-static String valueToQuotedStringN(const char* value, unsigned length,
+static String valueToQuotedStringN(const char* value, size_t length,
                                    bool emitUTF8 = false) {
   if (value == JSONCPP_NULL)
     return "";
   String result;
-  result.reserve(static_cast<size_t>(length) + 2);
+  result.reserve(length + 2);
   StringSink sink(result);
   writeQuotedStringToSink(sink, value, length, emitUTF8);
   return result;
 }
 
 String valueToQuotedString(const char* value) {
-  return valueToQuotedStringN(value, static_cast<unsigned int>(strlen(value)));
+  return valueToQuotedStringN(value, strlen(value));
+}
+
+String valueToQuotedString(const char* value, size_t length) {
+  return valueToQuotedStringN(value, length);
 }
 
 // Class Writer

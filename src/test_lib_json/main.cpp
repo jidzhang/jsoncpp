@@ -4457,6 +4457,264 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, czStringMoveAssignNoLeak) {
 }
 #endif // JSONCPP_CXX_STD_11
 
+JSONTEST_FIXTURE_LOCAL(ValueTest, findTypedMembers) {
+  Json::Value obj(Json::objectValue);
+  obj["null"] = Json::Value::nullSingleton();
+  obj["bool"] = true;
+  obj["neg"] = -7;
+  obj["pos"] = Json::UInt(42);
+#if defined(JSON_HAS_INT64)
+  obj["i64"] = -(Json::Int64(1) << 40);
+  obj["u64"] = (Json::UInt64(1) << 63) + 5;
+#endif
+  obj["real"] = 3.5;
+  obj["str"] = "abc";
+  obj["arr"] = Json::Value(Json::arrayValue);
+  obj["arr"].append(1);
+  obj["obj"] = Json::Value(Json::objectValue);
+  obj["obj"]["nested"] = 9;
+  Json::String nulKey("a\0b", 3);
+  obj[nulKey] = "nulval";
+
+  JSONTEST_ASSERT(obj.find(Json::String("str")) != JSONCPP_NULL);
+  JSONTEST_ASSERT_STRING_EQUAL("abc", obj.find(Json::String("str"))->asString());
+  JSONTEST_ASSERT(obj.find(nulKey) != JSONCPP_NULL);
+  JSONTEST_ASSERT_STRING_EQUAL("nulval", obj.find(nulKey)->asString());
+  JSONTEST_ASSERT(obj.find(Json::String("missing")) == JSONCPP_NULL);
+
+  JSONTEST_ASSERT(obj.findNull("null") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findNull("bool") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findBool("bool") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findBool("neg") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findInt("neg") != JSONCPP_NULL);
+  JSONTEST_ASSERT_EQUAL(-7, obj.findInt("neg")->asInt());
+  JSONTEST_ASSERT(obj.findInt("str") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findUInt("pos") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findUInt("neg") == JSONCPP_NULL);
+#if defined(JSON_HAS_INT64)
+  JSONTEST_ASSERT(obj.findInt64("i64") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findInt64("u64") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findUInt64("u64") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findUInt64("i64") == JSONCPP_NULL);
+#endif
+  JSONTEST_ASSERT(obj.findIntegral("neg") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findIntegral("real") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findDouble("real") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findDouble("str") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findNumeric("pos") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findNumeric("bool") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findString("str") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findString("arr") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findArray("arr") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findArray("obj") == JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findObject("obj") != JSONCPP_NULL);
+  JSONTEST_ASSERT(obj.findObject("null") == JSONCPP_NULL);
+
+  Json::Value emptyNull;
+  JSONTEST_ASSERT(emptyNull.find(Json::String("x")) == JSONCPP_NULL);
+  JSONTEST_ASSERT(emptyNull.findString("x") == JSONCPP_NULL);
+}
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, frontAndBack) {
+  Json::Value arr(Json::arrayValue);
+  arr.append(10);
+  arr.append(20);
+  arr.append(30);
+  JSONTEST_ASSERT_EQUAL(10, arr.front().asInt());
+  JSONTEST_ASSERT_EQUAL(30, arr.back().asInt());
+  arr.front() = 11;
+  arr.back() = 33;
+  const Json::Value& carr = arr;
+  JSONTEST_ASSERT_EQUAL(11, carr.front().asInt());
+  JSONTEST_ASSERT_EQUAL(33, carr.back().asInt());
+
+  Json::Value obj(Json::objectValue);
+  obj["a"] = "first";
+  obj["z"] = "last";
+  JSONTEST_ASSERT_STRING_EQUAL("first", obj.front().asString());
+  JSONTEST_ASSERT_STRING_EQUAL("last", obj.back().asString());
+  obj.back() = "updated";
+  const Json::Value& cobj = obj;
+  JSONTEST_ASSERT_STRING_EQUAL("first", cobj.front().asString());
+  JSONTEST_ASSERT_STRING_EQUAL("updated", cobj.back().asString());
+}
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, membersView) {
+  Json::Value obj(Json::objectValue);
+  obj["a"] = 1;
+  obj["b"] = 2;
+  obj["c"] = 3;
+
+  // C++03-compatible explicit iterator walk + mutation through proxy reference
+  Json::ValueMembersView view = obj.members();
+  int sum = 0;
+  Json::String keys;
+  for (Json::ValueMembersIterator it = view.begin(); it != view.end(); ++it) {
+    Json::MemberProxy m = *it;
+    keys += m.name;
+    sum += m.value.asInt();
+    m.value = m.value.asInt() * 10;
+  }
+  JSONTEST_ASSERT_STRING_EQUAL("abc", keys);
+  JSONTEST_ASSERT_EQUAL(6, sum);
+
+  const Json::Value& cobj = obj;
+  Json::ValueConstMembersView cview = cobj.members();
+  int csum = 0;
+  for (Json::ValueConstMembersIterator it = cview.begin(); it != cview.end();
+       it++) {
+    Json::ConstMemberProxy m = *it;
+    csum += m.value.asInt();
+  }
+  JSONTEST_ASSERT_EQUAL(60, csum);
+
+#if JSONCPP_CXX_STD_11
+  int rsum = 0;
+  for (auto m : cobj.members()) {
+    rsum += m.value.asInt();
+  }
+  JSONTEST_ASSERT_EQUAL(60, rsum);
+#endif
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  Json::String sbKeys;
+  int sbSum = 0;
+  for (auto [k, v] : obj.members()) {
+    sbKeys += k;
+    sbSum += v.asInt();
+  }
+  JSONTEST_ASSERT_STRING_EQUAL("abc", sbKeys);
+  JSONTEST_ASSERT_EQUAL(60, sbSum);
+#endif
+
+  Json::Value emptyObj(Json::objectValue);
+  JSONTEST_ASSERT(emptyObj.members().begin() == emptyObj.members().end());
+}
+
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+JSONTEST_FIXTURE_LOCAL(ValueTest, stringViewOverloads) {
+  std::string_view emptySv;
+  Json::Value vEmpty(emptySv);
+  JSONTEST_ASSERT(vEmpty.isString());
+  JSONTEST_ASSERT_STRING_EQUAL("", vEmpty.asString());
+
+  const char rawWithNul[] = {'h', 'i', '\0', '!'};
+  std::string_view nulSv(rawWithNul, sizeof(rawWithNul));
+  Json::Value vNul(nulSv);
+  std::string_view outSv;
+  JSONTEST_ASSERT(vNul.getString(&outSv));
+  JSONTEST_ASSERT_EQUAL(sizeof(rawWithNul), outSv.size());
+  JSONTEST_ASSERT(outSv == nulSv);
+
+  Json::Value nonStr(42);
+  JSONTEST_ASSERT(!nonStr.getString(&outSv));
+
+  Json::Value obj(Json::objectValue);
+  std::string_view kAlpha("alpha");
+  obj[kAlpha] = 100;
+  obj[emptySv] = 7;
+  const Json::Value& cobj = obj;
+  JSONTEST_ASSERT(cobj.isMember(kAlpha));
+  JSONTEST_ASSERT(cobj.isMember(emptySv));
+  JSONTEST_ASSERT_EQUAL(100, cobj[kAlpha].asInt());
+  JSONTEST_ASSERT_EQUAL(7, cobj[emptySv].asInt());
+  JSONTEST_ASSERT(cobj[std::string_view("absent")].isNull());
+  JSONTEST_ASSERT_EQUAL(100, cobj.get(kAlpha, -1).asInt());
+  JSONTEST_ASSERT_EQUAL(-1, cobj.get(std::string_view("absent"), -1).asInt());
+
+  Json::Value removed;
+  JSONTEST_ASSERT(obj.removeMember(kAlpha, &removed));
+  JSONTEST_ASSERT_EQUAL(100, removed.asInt());
+  JSONTEST_ASSERT(!obj.isMember(kAlpha));
+  obj.removeMember(emptySv);
+  JSONTEST_ASSERT(!obj.isMember(emptySv));
+}
+#endif
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, versionAndQuotedStringLength) {
+  JSONTEST_ASSERT_STRING_EQUAL(JSONCPP_VERSION_STRING, Json::version());
+
+  const char withNul[] = {'a', '\0', 'b'};
+  JSONTEST_ASSERT_STRING_EQUAL(
+      "\"a\\u0000b\"", Json::valueToQuotedString(withNul, sizeof(withNul)));
+  JSONTEST_ASSERT_STRING_EQUAL("", Json::valueToQuotedString(JSONCPP_NULL, 0));
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, ecma404Mode) {
+  Json::CharReaderBuilder b;
+  Json::CharReaderBuilder::ecma404Mode(&b.settings_);
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+
+  // Top-level scalar allowed (strictRoot=false).
+  char const scalarDoc[] = "42";
+  JSONTEST_ASSERT(
+      reader->parse(scalarDoc, scalarDoc + std::strlen(scalarDoc), &root, &errs));
+  JSONTEST_ASSERT_EQUAL(42, root.asInt());
+
+  // Duplicate keys allowed (rejectDupKeys=false).
+  char const dupDoc[] = "{\"a\":1,\"a\":2}";
+  JSONTEST_ASSERT(
+      reader->parse(dupDoc, dupDoc + std::strlen(dupDoc), &root, &errs));
+  JSONTEST_ASSERT_EQUAL(2, root["a"].asInt());
+
+  // Comments rejected.
+  char const commentDoc[] = "/* c */ 1";
+  JSONTEST_ASSERT(!reader->parse(
+      commentDoc, commentDoc + std::strlen(commentDoc), &root, &errs));
+
+  // Trailing comma rejected.
+  char const trailingComma[] = "[1,]";
+  JSONTEST_ASSERT(!reader->parse(
+      trailingComma, trailingComma + std::strlen(trailingComma), &root, &errs));
+
+  // Trailing garbage rejected (failIfExtra=true).
+  char const extraDoc[] = "{} 1";
+  JSONTEST_ASSERT(
+      !reader->parse(extraDoc, extraDoc + std::strlen(extraDoc), &root, &errs));
+
+  // UTF-8 BOM rejected (skipBom=false).
+  char const bomDoc[] = "\xEF\xBB\xBF{}";
+  JSONTEST_ASSERT(
+      !reader->parse(bomDoc, bomDoc + std::strlen(bomDoc), &root, &errs));
+
+  delete reader;
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, getStructuredErrors) {
+  Json::CharReaderBuilder b;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+
+  char const badDoc[] = "{\"a\": }";
+  JSONTEST_ASSERT(
+      !reader->parse(badDoc, badDoc + std::strlen(badDoc), &root, &errs));
+  std::vector<Json::CharReader::StructuredError> se =
+      reader->getStructuredErrors();
+  JSONTEST_ASSERT(!se.empty());
+  JSONTEST_ASSERT_EQUAL(6, se[0].offset_start);
+  JSONTEST_ASSERT_EQUAL(7, se[0].offset_limit);
+  JSONTEST_ASSERT(!se[0].message.empty());
+
+  // Subsequent successful parse resets stored structured errors.
+  char const goodDoc[] = "{\"a\": 1}";
+  JSONTEST_ASSERT(
+      reader->parse(goodDoc, goodDoc + std::strlen(goodDoc), &root, &errs));
+  JSONTEST_ASSERT(reader->getStructuredErrors().empty());
+  delete reader;
+
+  // Custom CharReader subclass inherits default empty getStructuredErrors().
+  struct DummyCharReader : Json::CharReader {
+    bool parse(char const*, char const*, Json::Value*,
+               Json::String*) JSONCPP_OVERRIDE {
+      return true;
+    }
+  };
+  DummyCharReader dummy;
+  JSONTEST_ASSERT(dummy.getStructuredErrors().empty());
+}
+
 int main(int argc, const char* argv[]) {
 #if defined(_MSC_VER) && defined(_DEBUG)
   _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);

@@ -49,17 +49,28 @@
 #include <string.h>
 #endif
 
+#ifndef JSONCPP_HAS_STRING_VIEW
+#if __cplusplus >= 201703L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L)
+#define JSONCPP_HAS_STRING_VIEW 1
+#endif
+#endif
+
 #include <cstring>
 #include <exception>
 #include <map>
 #include <string>
 #include <vector>
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+#include <string_view>
+#endif
 
 // Disable warning C4251: <data member>: <type> needs to have dll-interface to
 // be used by...
+// Disable warning C4275: non dll-interface class 'std::exception' used as base
+// for dll-interface class 'Json::Exception'
 #if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 #pragma warning(push)
-#pragma warning(disable : 4251)
+#pragma warning(disable : 4251 4275)
 #endif // if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 
 #pragma pack(push)
@@ -400,6 +411,11 @@ public:
    */
   Value(const StaticString& value);
   Value(const String& value);
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  inline Value(std::string_view value)
+      : Value(value.data() ? value.data() : "",
+              (value.data() ? value.data() : "") + value.length()) {}
+#endif
   Value(bool value);
   Value(const Value& other);
 #if JSONCPP_CXX_STD_11
@@ -436,7 +452,7 @@ public:
   int compare(const Value& other) const;
 
   const char* asCString() const; ///< Embedded zeroes could cause you trouble!
-#if JSONCPP_USING_SECURE_MEMORY
+#if JSONCPP_USE_SECURE_MEMORY
   unsigned getCStringLength() const; // Allows you to understand the length of
                                      // the CString
 #endif
@@ -445,6 +461,19 @@ public:
    *  \return false if !string. (Seg-fault if str or end are NULL.)
    */
   bool getString(char const** begin, char const** end) const;
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  /** Get string_view of string-value.
+   *  \return false if !string. (Seg-fault if str is NULL.)
+   */
+  inline bool getString(std::string_view* str) const {
+    char const* begin;
+    char const* end;
+    if (!getString(&begin, &end))
+      return false;
+    *str = std::string_view(begin, static_cast<size_t>(end - begin));
+    return true;
+  }
+#endif
   Int asInt() const;
   UInt asUInt() const;
 #if defined(JSON_HAS_INT64)
@@ -540,6 +569,24 @@ public:
   bool insert(ArrayIndex index, Value&& newValue);
 #endif
 
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  /// Access an object value by name, create a null member if it does not exist.
+  /// \param key may contain embedded nulls.
+  inline Value& operator[](std::string_view key) {
+    char const* data = key.data() ? key.data() : "";
+    return resolveReference(data, data + key.length());
+  }
+  /// Access an object value by name, returns null if there is no member with
+  /// that name.
+  /// \param key may contain embedded nulls.
+  inline const Value& operator[](std::string_view key) const {
+    char const* data = key.data() ? key.data() : "";
+    Value const* found = find(data, data + key.length());
+    if (!found)
+      return nullSingleton();
+    return *found;
+  }
+#endif
   /// Access an object value by name, create a null member if it does not exist.
   /// \note Because of our implementation, keys are limited to 2^30 -1 chars.
   /// Exceeding that will cause an exception.
@@ -567,6 +614,14 @@ public:
    *   \endcode
    */
   Value& operator[](const StaticString& key);
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  /// Return the member named key if it exists, defaultValue otherwise.
+  /// \note deep copy
+  inline Value get(std::string_view key, const Value& defaultValue) const {
+    char const* data = key.data() ? key.data() : "";
+    return get(data, data + key.length(), defaultValue);
+  }
+#endif
   /// Return the member named key if it exist, defaultValue otherwise.
   /// \note deep copy
   Value get(const char* key, const Value& defaultValue) const;
@@ -583,6 +638,32 @@ public:
   /// and operator[]const
   /// \note As stated elsewhere, behavior is undefined if (end-begin) >= 2^30
   Value const* find(char const* begin, char const* end) const;
+  /// Most general and efficient version of isMember()const, get()const,
+  /// and operator[]const
+  Value const* find(const String& key) const;
+
+  /// Calls find and only returns a valid pointer if the type is found.
+  template <typename T, bool (T::*TMemFn)() const>
+  Value const* findValue(const String& key) const {
+    Value const* found = find(key);
+    if (!found || !(found->*TMemFn)())
+      return JSONCPP_NULL;
+    return found;
+  }
+
+  Value const* findNull(const String& key) const;
+  Value const* findBool(const String& key) const;
+  Value const* findInt(const String& key) const;
+  Value const* findInt64(const String& key) const;
+  Value const* findUInt(const String& key) const;
+  Value const* findUInt64(const String& key) const;
+  Value const* findIntegral(const String& key) const;
+  Value const* findDouble(const String& key) const;
+  Value const* findNumeric(const String& key) const;
+  Value const* findString(const String& key) const;
+  Value const* findArray(const String& key) const;
+  Value const* findObject(const String& key) const;
+
   /// Most general and efficient version of object-mutators.
   /// \note As stated elsewhere, behavior is undefined if (end-begin) >= 2^30
   /// \return non-zero, but JSON_ASSERT if this is neither object nor nullValue.
@@ -592,6 +673,12 @@ public:
   /// Do nothing if it did not exist.
   /// \pre type() is objectValue or nullValue
   /// \post type() is unchanged
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  inline void removeMember(std::string_view key) {
+    char const* data = key.data() ? key.data() : "";
+    removeMember(data, data + key.length(), JSONCPP_NULL);
+  }
+#endif
   void removeMember(const char* key);
   /// Same as removeMember(const char*)
   /// \param key may contain embedded nulls.
@@ -605,6 +692,12 @@ public:
    *  \param key may contain embedded nulls.
    *  \return true iff removed (no exceptions)
    */
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  inline bool removeMember(std::string_view key, Value* removed) {
+    char const* data = key.data() ? key.data() : "";
+    return removeMember(data, data + key.length(), removed);
+  }
+#endif
   bool removeMember(String const& key, Value* removed);
   /// Same as removeMember(String const& key, Value* removed)
   bool removeMember(const char* begin, const char* end, Value* removed);
@@ -616,6 +709,14 @@ public:
    */
   bool removeIndex(ArrayIndex index, Value* removed);
 
+#if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
+  /// Return true if the object has a member named key.
+  /// \param key may contain embedded nulls.
+  inline bool isMember(std::string_view key) const {
+    char const* data = key.data() ? key.data() : "";
+    return isMember(data, data + key.length());
+  }
+#endif
   /// Return true if the object has a member named key.
   /// \note 'key' must be null-terminated.
   bool isMember(const char* key) const;
@@ -652,6 +753,31 @@ public:
 
   iterator begin();
   iterator end();
+
+  /// \brief Returns a view of member pairs for range-based for loops.
+  ValueMembersView members();
+  /// \brief Returns a view of member pairs for range-based for loops.
+  ValueConstMembersView members() const;
+
+  /// \brief Returns a reference to the first element in the `Value`.
+  /// Requires that this value holds an array or json object, with at least one
+  /// element.
+  const Value& front() const;
+
+  /// \brief Returns a reference to the first element in the `Value`.
+  /// Requires that this value holds an array or json object, with at least one
+  /// element.
+  Value& front();
+
+  /// \brief Returns a reference to the last element in the `Value`.
+  /// Requires that this value holds an array or json object, with at least one
+  /// element.
+  const Value& back() const;
+
+  /// \brief Returns a reference to the last element in the `Value`.
+  /// Requires that this value holds an array or json object, with at least one
+  /// element.
+  Value& back();
 
   // Accessors for the [start, limit) range of bytes within the JSON text from
   // which this value was parsed, if any.
@@ -1051,6 +1177,144 @@ public:
   reference operator*() const { return const_cast<reference>(deref()); }
   pointer operator->() const { return const_cast<pointer>(&deref()); }
 };
+
+/** \brief Proxy struct to enable range-based for loops over object members.
+ */
+struct MemberProxy {
+  const String name;
+  Value& value;
+};
+
+/** \brief Proxy struct to enable range-based for loops over const object
+ * members.
+ */
+struct ConstMemberProxy {
+  const String name;
+  const Value& value;
+};
+
+/** \brief Iterator adapter for range-based for loops.
+ */
+class ValueMembersIterator {
+public:
+  typedef std::forward_iterator_tag iterator_category;
+  typedef MemberProxy value_type;
+  typedef int difference_type;
+  typedef MemberProxy* pointer;
+  typedef MemberProxy reference;
+
+  ValueMembersIterator() : it_() {}
+  JSONCPP_OP_EXPLICIT ValueMembersIterator(ValueIterator const& iter)
+      : it_(iter) {}
+
+  ValueMembersIterator& operator++() {
+    ++it_;
+    return *this;
+  }
+  ValueMembersIterator operator++(int) {
+    ValueMembersIterator temp(*this);
+    ++*this;
+    return temp;
+  }
+  bool operator==(ValueMembersIterator const& other) const {
+    return it_ == other.it_;
+  }
+  bool operator!=(ValueMembersIterator const& other) const {
+    return it_ != other.it_;
+  }
+  MemberProxy operator*() const {
+    MemberProxy proxy = {it_.name(), *it_};
+    return proxy;
+  }
+
+private:
+  ValueIterator it_;
+};
+
+/** \brief Const iterator adapter for range-based for loops.
+ */
+class ValueConstMembersIterator {
+public:
+  typedef std::forward_iterator_tag iterator_category;
+  typedef ConstMemberProxy value_type;
+  typedef int difference_type;
+  typedef ConstMemberProxy* pointer;
+  typedef ConstMemberProxy reference;
+
+  ValueConstMembersIterator() : it_() {}
+  JSONCPP_OP_EXPLICIT ValueConstMembersIterator(ValueConstIterator const& iter)
+      : it_(iter) {}
+
+  ValueConstMembersIterator& operator++() {
+    ++it_;
+    return *this;
+  }
+  ValueConstMembersIterator operator++(int) {
+    ValueConstMembersIterator temp(*this);
+    ++*this;
+    return temp;
+  }
+  bool operator==(ValueConstMembersIterator const& other) const {
+    return it_ == other.it_;
+  }
+  bool operator!=(ValueConstMembersIterator const& other) const {
+    return it_ != other.it_;
+  }
+  ConstMemberProxy operator*() const {
+    ConstMemberProxy proxy = {it_.name(), *it_};
+    return proxy;
+  }
+
+private:
+  ValueConstIterator it_;
+};
+
+/** \brief View returned by Value::members() for non-const iteration.
+ */
+class ValueMembersView {
+public:
+  ValueMembersView(ValueIterator begin, ValueIterator end)
+      : begin_(begin), end_(end) {}
+  ValueMembersIterator begin() const { return ValueMembersIterator(begin_); }
+  ValueMembersIterator end() const { return ValueMembersIterator(end_); }
+
+private:
+  ValueIterator begin_;
+  ValueIterator end_;
+};
+
+/** \brief View returned by Value::members() for const iteration.
+ */
+class ValueConstMembersView {
+public:
+  ValueConstMembersView(ValueConstIterator begin, ValueConstIterator end)
+      : begin_(begin), end_(end) {}
+  ValueConstMembersIterator begin() const {
+    return ValueConstMembersIterator(begin_);
+  }
+  ValueConstMembersIterator end() const {
+    return ValueConstMembersIterator(end_);
+  }
+
+private:
+  ValueConstIterator begin_;
+  ValueConstIterator end_;
+};
+
+inline ValueMembersView Value::members() {
+  return ValueMembersView(begin(), end());
+}
+inline ValueConstMembersView Value::members() const {
+  return ValueConstMembersView(begin(), end());
+}
+
+inline const Value& Value::front() const { return *begin(); }
+
+inline Value& Value::front() { return *begin(); }
+
+inline const Value& Value::back() const { return *(--end()); }
+
+inline Value& Value::back() { return *(--end()); }
 
 inline void swap(Value& a, Value& b) { a.swap(b); }
 

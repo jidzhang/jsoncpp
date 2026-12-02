@@ -54,11 +54,14 @@ public:
    * Release memory which was allocated for N items at pointer P.
    *
    * The memory block is filled with zeroes before being released.
-   * The pointer argument is tagged as "volatile" to prevent the
-   * compiler optimizing out this critical step.
+   * A volatile pointer loop prevents the compiler from optimizing away
+   * this wipe as a dead store.
    */
-  void deallocate(volatile pointer p, size_type n) {
-    std::memset(p, 0, n * sizeof(T));
+  void deallocate(pointer p, size_type n) {
+    volatile unsigned char* vp = reinterpret_cast<volatile unsigned char*>(p);
+    size_type bytes = n * sizeof(T);
+    for (size_type i = 0; i < bytes; ++i)
+      vp[i] = 0;
     // free using "global operator delete"
     ::operator delete(p);
   }

@@ -46,6 +46,7 @@ Re-derive the commit list with:
 | 19a794d | #1673 | `JSON_HAS_INT64` redefined without `#ifndef` | done 11-30 | header-only |
 | 42e892d | #1378 | `#pragma pack(push, 8)` hardcoded alignment -> push + reset to default | done 11-30 | compiled by every gate (VS2005 x86/x64, gcc 4.7/4.8/12) |
 | fe9663e | -- | `ValueIterator::operator*` / `operator->` were non-const | done 11-30 | compiled by every gate |
+| 64f54a4, 941802d, ba00447, 7f36cdb, 3d9bf8e, 3aa1192, c04c0c2, 60ccc1f, 9a5bbec | -- | Upstream public APIs: `Json::version()`, `Value::find(String)` + 12 typed `find*`, `front()`/`back()`, `members()` view, C++17 inline `std::string_view` overloads, `CharReaderBuilder::ecma404Mode()`, `CharReader::getStructuredErrors()`, `valueToQuotedString(ptr, len)`, `JSONCPP_USE_SECURE_MEMORY` + volatile wipe | done 12-02 | `ValueTest/findTypedMembers`, `frontAndBack`, `membersView`, `stringViewOverloads`, `versionAndQuotedStringLength`, `CharReaderTest/ecma404Mode`, `getStructuredErrors` |
 
 ## B. Fixed locally, upstream has no fix (permanent forks)
 
@@ -64,18 +65,15 @@ Re-derive the commit list with:
 | Upstream | Why |
 |---|---|
 | 07a8fe6 | "Drop pre-C++11 alternatives" -- the exact thing this tree exists to keep |
-| 60ccc1f, 9a5bbec, c67034e, 36f94b6 | `std::string_view` / C++17 ABI -- no `string_view` here |
-| 64f54a4, 941802d, ba00447, 7f36cdb, 3d9bf8e, 3aa1192, c04c0c2 | new features (`.members()`, `Json::version()`, `find`/`findType`, `front`/`back`, `ecma404Mode`, `StructuredError`) -- features, not fixes; C++11-only in several cases |
 | c8453d3 | deletes the `nullptr` `Value` ctor -- API break |
 | 54a5432 | deprecation-attribute shuffle for `Reader`/`Writer`; no behaviour change |
 | d4d0721 | nicer assertion messages (needs `valueTypeToString`, a 1.9.8 helper) |
 | d4742c2 | MSAN uninitialised-read in `CZString` copy/move; written against master's prefixed-string storage, which this tree does not have. No MSAN in the support matrix |
-| 07e3d1b, 30170d6, 31754ce, 8214f71 | `SecureAllocator::deallocate` / secure-memory macro naming; only active with `JSONCPP_USING_SECURE_MEMORY=1` (off), and this tree's `SecureAllocator` already compiles on MSVC 8 with `std::memset` |
 | e1a3c64 | `setComment` asserts -- this tree's `setComment` has no asserts |
 | 48d2e10, 30170d6 (C++20 half) | C++20-only optimisations |
 | 755d0a6, 5c003ec, ceae0e3, e36cff1, a1f1613, 8190e06, 1ee39a6, 94a6220, 72db276, c4904b2, 8281fff, 8e9b4e4, 871f0cc, 9059f5c | formatting, typos, docs, version bumps |
 | 483f1c3 | clang-on-Windows STL workaround; clang is not a supported compiler here (the installed clang 18 cannot load the VS 2022 STL) |
-| 215b025, dbd0850, 037752d, 4bcbc6a, 6f6aca1, f459022, 29f9853, 65bb1b1, 09c5ecd, bf0cfa5, cfc1ad7, 3f86349, eab8ebe, 9af09c4 | CMake / Bazel / warning-pragma / include-what-you-use -- this tree builds with its own `CMakeLists.txt` + bat scripts |
+| 215b025, 037752d, 4bcbc6a, 6f6aca1, f459022, 29f9853, 65bb1b1, 09c5ecd, bf0cfa5, cfc1ad7, 3f86349, eab8ebe, 9af09c4 | Bazel / warning-pragma / include-what-you-use (the upstream CMake build system including `dbd0850` and `ef08771` has since been ported; see `CMakeLists.txt`) |
 
 ## D. Still open
 

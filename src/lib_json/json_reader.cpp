@@ -1194,17 +1194,12 @@ class OurReader {
 public:
   typedef char Char;
   typedef const Char* Location;
-  struct StructuredError {
-    ptrdiff_t offset_start;
-    ptrdiff_t offset_limit;
-    String message;
-  };
 
   JSONCPP_OP_EXPLICIT OurReader(OurFeatures const& features);
   bool parse(const char* beginDoc, const char* endDoc, Value& root,
              bool collectComments = true);
   String getFormattedErrorMessages() const;
-  std::vector<StructuredError> getStructuredErrors() const;
+  std::vector<CharReader::StructuredError> getStructuredErrors() const;
   bool good() const { return errors_.empty(); }
 
 private:
@@ -2291,18 +2286,24 @@ String OurReader::getFormattedErrorMessages() const {
   return formattedMessage;
 }
 
-std::vector<OurReader::StructuredError> OurReader::getStructuredErrors() const {
-  std::vector<OurReader::StructuredError> allErrors;
+std::vector<CharReader::StructuredError>
+OurReader::getStructuredErrors() const {
+  std::vector<CharReader::StructuredError> allErrors;
   for (Errors::const_iterator itError = errors_.begin();
        itError != errors_.end(); ++itError) {
     const ErrorInfo& error = *itError;
-    OurReader::StructuredError structured;
+    CharReader::StructuredError structured;
     structured.offset_start = error.token_.start_ - begin_;
     structured.offset_limit = error.token_.end_ - begin_;
     structured.message = error.message_;
     allErrors.push_back(structured);
   }
   return allErrors;
+}
+
+std::vector<CharReader::StructuredError>
+CharReader::getStructuredErrors() const {
+  return std::vector<CharReader::StructuredError>();
 }
 
 class OurCharReader : public CharReader {
@@ -2323,6 +2324,9 @@ public:
       }
     }
     return ok;
+  }
+  std::vector<StructuredError> getStructuredErrors() const JSONCPP_OVERRIDE {
+    return reader_.getStructuredErrors();
   }
 };
 
@@ -2517,6 +2521,22 @@ void CharReaderBuilder::setDefaults(Json::Value* settings) {
   (*settings)[StaticString("allowSpecialFloats")] = false;
   (*settings)[StaticString("skipBom")] = true;
   //! [CharReaderBuilderDefaults]
+}
+// static
+void CharReaderBuilder::ecma404Mode(Json::Value* settings) {
+  //! [CharReaderBuilderECMA404Mode]
+  (*settings)[StaticString("allowComments")] = false;
+  (*settings)[StaticString("allowTrailingCommas")] = false;
+  (*settings)[StaticString("strictRoot")] = false;
+  (*settings)[StaticString("allowDroppedNullPlaceholders")] = false;
+  (*settings)[StaticString("allowNumericKeys")] = false;
+  (*settings)[StaticString("allowSingleQuotes")] = false;
+  (*settings)[StaticString("stackLimit")] = 256;
+  (*settings)[StaticString("failIfExtra")] = true;
+  (*settings)[StaticString("rejectDupKeys")] = false;
+  (*settings)[StaticString("allowSpecialFloats")] = false;
+  (*settings)[StaticString("skipBom")] = false;
+  //! [CharReaderBuilderECMA404Mode]
 }
 
 //////////////////////////////////
