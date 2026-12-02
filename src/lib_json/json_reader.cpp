@@ -21,6 +21,9 @@
 #include <limits>
 #include <memory>
 #include <set>
+#if defined(_CPPRTTI) || defined(__GXX_RTTI)
+#include <typeinfo>
+#endif
 #include <utility>
 #include <vector>
 
@@ -54,8 +57,6 @@ static size_t const stackLimit_g =
     JSONCPP_DEPRECATED_STACK_LIMIT; // see readValue()
 
 namespace Json {
-
-typedef CharReader* CharReaderPtr;
 
 // Implementation of class Features
 // ////////////////////////////////
@@ -2325,26 +2326,128 @@ public:
   }
 };
 
+namespace {
+
+struct CharReaderGuard {
+  CharReader* reader;
+  explicit CharReaderGuard(CharReader* r) : reader(r) {}
+  ~CharReaderGuard() { delete reader; }
+
+private:
+  CharReaderGuard(CharReaderGuard const&);
+  void operator=(CharReaderGuard const&);
+};
+
+static void parseCharReaderSettings(Value const& settings,
+                                    bool& collectComments,
+                                    OurFeatures& features) {
+  if (!settings.isNull() && !settings.isObject()) {
+    // Trigger the same type-precondition failure as the previous
+    // settings["collectComments"] lookup.
+    (void)settings["collectComments"];
+  }
+  // Missing settings fall back to the null singleton, whose asBool()/asUInt()
+  // return false/0 - exactly the old "read every key" defaults.
+  Value const& nullV = Value::nullSingleton();
+  Value const* vCollectComments = &nullV;
+  Value const* vAllowComments = &nullV;
+  Value const* vAllowTrailingCommas = &nullV;
+  Value const* vStrictRoot = &nullV;
+  Value const* vAllowDroppedNulls = &nullV;
+  Value const* vAllowNumericKeys = &nullV;
+  Value const* vAllowSingleQuotes = &nullV;
+  Value const* vStackLimit = &nullV;
+  Value const* vFailIfExtra = &nullV;
+  Value const* vRejectDupKeys = &nullV;
+  Value const* vAllowSpecialFloats = &nullV;
+  Value const* vSkipBom = &nullV;
+  if (settings.isObject()) {
+    for (Value::const_iterator it = settings.begin(), itEnd = settings.end();
+         it != itEnd; ++it) {
+      char const* nameEnd = JSONCPP_NULL;
+      char const* name = it.memberName(&nameEnd);
+      if (!name)
+        continue;
+      size_t const len = static_cast<size_t>(nameEnd - name);
+      switch (len) {
+      case 7:
+        if (std::memcmp(name, "skipBom", 7) == 0)
+          vSkipBom = &(*it);
+        break;
+      case 10:
+        if (name[2] == 'a') {
+          if (std::memcmp(name, "stackLimit", 10) == 0)
+            vStackLimit = &(*it);
+        } else if (name[2] == 'r') {
+          if (std::memcmp(name, "strictRoot", 10) == 0)
+            vStrictRoot = &(*it);
+        }
+        break;
+      case 11:
+        if (std::memcmp(name, "failIfExtra", 11) == 0)
+          vFailIfExtra = &(*it);
+        break;
+      case 13:
+        if (name[0] == 'a' && std::memcmp(name, "allowComments", 13) == 0)
+          vAllowComments = &(*it);
+        else if (name[0] == 'r' && std::memcmp(name, "rejectDupKeys", 13) == 0)
+          vRejectDupKeys = &(*it);
+        break;
+      case 15:
+        if (std::memcmp(name, "collectComments", 15) == 0)
+          vCollectComments = &(*it);
+        break;
+      case 16:
+        if (std::memcmp(name, "allowNumericKeys", 16) == 0)
+          vAllowNumericKeys = &(*it);
+        break;
+      case 17:
+        if (std::memcmp(name, "allowSingleQuotes", 17) == 0)
+          vAllowSingleQuotes = &(*it);
+        break;
+      case 18:
+        if (std::memcmp(name, "allowSpecialFloats", 18) == 0)
+          vAllowSpecialFloats = &(*it);
+        break;
+      case 19:
+        if (std::memcmp(name, "allowTrailingCommas", 19) == 0)
+          vAllowTrailingCommas = &(*it);
+        break;
+      case 28:
+        if (std::memcmp(name, "allowDroppedNullPlaceholders", 28) == 0)
+          vAllowDroppedNulls = &(*it);
+        break;
+      default:
+        break;
+      }
+    }
+  }
+
+  collectComments = vCollectComments->asBool();
+  features = OurFeatures::all();
+  features.allowComments_ = vAllowComments->asBool();
+  features.allowTrailingCommas_ = vAllowTrailingCommas->asBool();
+  features.strictRoot_ = vStrictRoot->asBool();
+  features.allowDroppedNullPlaceholders_ = vAllowDroppedNulls->asBool();
+  features.allowNumericKeys_ = vAllowNumericKeys->asBool();
+  features.allowSingleQuotes_ = vAllowSingleQuotes->asBool();
+  // Stack limit is always a size_t, so we get this as an unsigned int
+  // regardless of it we have 64-bit integer support enabled.
+  features.stackLimit_ = static_cast<size_t>(vStackLimit->asUInt());
+  features.failIfExtra_ = vFailIfExtra->asBool();
+  features.rejectDupKeys_ = vRejectDupKeys->asBool();
+  features.allowSpecialFloats_ = vAllowSpecialFloats->asBool();
+  features.skipBom_ = vSkipBom->asBool();
+}
+
+} // namespace
+
 CharReaderBuilder::CharReaderBuilder() { setDefaults(&settings_); }
 CharReaderBuilder::~CharReaderBuilder() {}
 CharReader* CharReaderBuilder::newCharReader() const {
-  bool collectComments = settings_["collectComments"].asBool();
-  OurFeatures features = OurFeatures::all();
-  features.allowComments_ = settings_["allowComments"].asBool();
-  features.allowTrailingCommas_ = settings_["allowTrailingCommas"].asBool();
-  features.strictRoot_ = settings_["strictRoot"].asBool();
-  features.allowDroppedNullPlaceholders_ =
-      settings_["allowDroppedNullPlaceholders"].asBool();
-  features.allowNumericKeys_ = settings_["allowNumericKeys"].asBool();
-  features.allowSingleQuotes_ = settings_["allowSingleQuotes"].asBool();
-
-  // Stack limit is always a size_t, so we get this as an unsigned int
-  // regardless of it we have 64-bit integer support enabled.
-  features.stackLimit_ = static_cast<size_t>(settings_["stackLimit"].asUInt());
-  features.failIfExtra_ = settings_["failIfExtra"].asBool();
-  features.rejectDupKeys_ = settings_["rejectDupKeys"].asBool();
-  features.allowSpecialFloats_ = settings_["allowSpecialFloats"].asBool();
-  features.skipBom_ = settings_["skipBom"].asBool();
+  bool collectComments = false;
+  OurFeatures features;
+  parseCharReaderSettings(settings_, collectComments, features);
   return new OurCharReader(collectComments, features);
 }
 static void getValidReaderKeys(std::set<String>* valid_keys) {
@@ -2385,34 +2488,34 @@ Value& CharReaderBuilder::operator[](const String& key) {
 // static
 void CharReaderBuilder::strictMode(Json::Value* settings) {
   //! [CharReaderBuilderStrictMode]
-  (*settings)["allowComments"] = false;
-  (*settings)["allowTrailingCommas"] = false;
-  (*settings)["strictRoot"] = true;
-  (*settings)["allowDroppedNullPlaceholders"] = false;
-  (*settings)["allowNumericKeys"] = false;
-  (*settings)["allowSingleQuotes"] = false;
-  (*settings)["stackLimit"] = 256;
-  (*settings)["failIfExtra"] = true;
-  (*settings)["rejectDupKeys"] = true;
-  (*settings)["allowSpecialFloats"] = false;
-  (*settings)["skipBom"] = true;
+  (*settings)[StaticString("allowComments")] = false;
+  (*settings)[StaticString("allowTrailingCommas")] = false;
+  (*settings)[StaticString("strictRoot")] = true;
+  (*settings)[StaticString("allowDroppedNullPlaceholders")] = false;
+  (*settings)[StaticString("allowNumericKeys")] = false;
+  (*settings)[StaticString("allowSingleQuotes")] = false;
+  (*settings)[StaticString("stackLimit")] = 256;
+  (*settings)[StaticString("failIfExtra")] = true;
+  (*settings)[StaticString("rejectDupKeys")] = true;
+  (*settings)[StaticString("allowSpecialFloats")] = false;
+  (*settings)[StaticString("skipBom")] = true;
   //! [CharReaderBuilderStrictMode]
 }
 // static
 void CharReaderBuilder::setDefaults(Json::Value* settings) {
   //! [CharReaderBuilderDefaults]
-  (*settings)["collectComments"] = true;
-  (*settings)["allowComments"] = true;
-  (*settings)["allowTrailingCommas"] = true;
-  (*settings)["strictRoot"] = false;
-  (*settings)["allowDroppedNullPlaceholders"] = false;
-  (*settings)["allowNumericKeys"] = false;
-  (*settings)["allowSingleQuotes"] = false;
-  (*settings)["stackLimit"] = 256;
-  (*settings)["failIfExtra"] = false;
-  (*settings)["rejectDupKeys"] = false;
-  (*settings)["allowSpecialFloats"] = false;
-  (*settings)["skipBom"] = true;
+  (*settings)[StaticString("collectComments")] = true;
+  (*settings)[StaticString("allowComments")] = true;
+  (*settings)[StaticString("allowTrailingCommas")] = true;
+  (*settings)[StaticString("strictRoot")] = false;
+  (*settings)[StaticString("allowDroppedNullPlaceholders")] = false;
+  (*settings)[StaticString("allowNumericKeys")] = false;
+  (*settings)[StaticString("allowSingleQuotes")] = false;
+  (*settings)[StaticString("stackLimit")] = 256;
+  (*settings)[StaticString("failIfExtra")] = false;
+  (*settings)[StaticString("rejectDupKeys")] = false;
+  (*settings)[StaticString("allowSpecialFloats")] = false;
+  (*settings)[StaticString("skipBom")] = true;
   //! [CharReaderBuilderDefaults]
 }
 
@@ -2435,10 +2538,18 @@ bool parseFromStream(CharReader::Factory const& fact, IStream& sin, Value* root,
   char const* begin = doc.data();
   char const* end = begin + doc.size();
   // Note that we do not actually need a null-terminator.
-  CharReaderPtr const reader(fact.newCharReader());
-  bool ret = reader->parse(begin, end, root, errs);
-  delete reader;
-  return ret;
+#if defined(_CPPRTTI) || defined(__GXX_RTTI)
+  if (typeid(fact) == typeid(CharReaderBuilder)) {
+    CharReaderBuilder const& rb = static_cast<CharReaderBuilder const&>(fact);
+    bool collectComments = false;
+    OurFeatures features;
+    parseCharReaderSettings(rb.settings_, collectComments, features);
+    OurCharReader reader(collectComments, features);
+    return reader.parse(begin, end, root, errs);
+  }
+#endif
+  CharReaderGuard guard(fact.newCharReader());
+  return guard.reader->parse(begin, end, root, errs);
 }
 
 IStream& operator>>(IStream& sin, Value& root) {

@@ -13,6 +13,9 @@
 #include <memory>
 #include <set>
 #include <sstream>
+#if defined(_CPPRTTI) || defined(__GXX_RTTI)
+#include <typeinfo>
+#endif
 #include <utility>
 
 #if __cplusplus >= 201103L
@@ -86,8 +89,6 @@
 
 namespace Json {
 
-typedef StreamWriter* StreamWriterPtr;
-
 namespace {
 
 struct StringSink {
@@ -97,21 +98,28 @@ struct StringSink {
   void append(const char* p, size_t n) { out.append(p, n); }
 };
 
+// Written into the stack buffer declared in write()/writeToString(). Kept below
+// one 4KB page so the frame avoids the Windows __chkstk probe.
+enum { kWriterOutputBufferSize = 3584 };
+
 struct WriterOutput {
   OStream* sout;
   String* strOut;
-  char buf[4096];
+  char* buf;
   size_t pos;
 
-  WriterOutput() : sout(JSONCPP_NULL), strOut(JSONCPP_NULL), pos(0) {}
-  void attachStream(OStream* s) {
+  WriterOutput() : sout(JSONCPP_NULL), strOut(JSONCPP_NULL),
+                   buf(JSONCPP_NULL), pos(0) {}
+  void attachStream(OStream* s, char* buffer) {
     sout = s;
     strOut = JSONCPP_NULL;
+    buf = buffer;
     pos = 0;
   }
-  void attachString(String* s) {
+  void attachString(String* s, char* buffer) {
     sout = JSONCPP_NULL;
     strOut = s;
+    buf = buffer;
     pos = 0;
   }
   void flush() {
@@ -125,20 +133,20 @@ struct WriterOutput {
     }
   }
   void push(char c) {
-    if (pos == sizeof(buf))
+    if (pos == kWriterOutputBufferSize)
       flush();
     buf[pos++] = c;
   }
   void append(const char* p, size_t n) {
     if (n == 0)
       return;
-    if (n <= sizeof(buf) - pos) {
+    if (n <= kWriterOutputBufferSize - pos) {
       std::memcpy(buf + pos, p, n);
       pos += n;
       return;
     }
     flush();
-    if (n >= sizeof(buf)) {
+    if (n >= kWriterOutputBufferSize) {
       if (strOut) {
         strOut->append(p, n);
       } else if (sout) {
@@ -150,6 +158,16 @@ struct WriterOutput {
     }
   }
   void append(const String& s) { append(s.data(), s.size()); }
+};
+
+struct StreamWriterGuard {
+  StreamWriter* writer;
+  explicit StreamWriterGuard(StreamWriter* w) : writer(w) {}
+  ~StreamWriterGuard() { delete writer; }
+
+private:
+  StreamWriterGuard(StreamWriterGuard const&);
+  void operator=(StreamWriterGuard const&);
 };
 
 template <typename Sink>
@@ -1020,12 +1038,27 @@ struct CommentStyle {
   };
 };
 
+/// Everything BuiltStyledStreamWriter needs, already translated from the
+/// "settings" Value. Having one struct keeps construction in a single place.
+struct StreamWriterConfig {
+  String indentation;
+  CommentStyle::Enum cs;
+  String colonSymbol;
+  String nullSymbol;
+  bool useSpecialFloats;
+  bool emitUTF8;
+  unsigned int precision;
+  PrecisionType precisionType;
+};
+
 struct BuiltStyledStreamWriter : public StreamWriter {
   BuiltStyledStreamWriter(String indentation, CommentStyle::Enum cs,
                           String colonSymbol, String nullSymbol,
-                          String endingLineFeedSymbol, bool useSpecialFloats,
-                          bool emitUTF8, unsigned int precision,
-                          PrecisionType precisionType);
+                          bool useSpecialFloats, bool emitUTF8,
+                          unsigned int precision, PrecisionType precisionType);
+  /// Builds from an already-translated config, so every construction site
+  /// unpacks the same fields in the same order exactly once.
+  explicit BuiltStyledStreamWriter(StreamWriterConfig cfg);
   int write(Value const& root, OStream* sout) JSONCPP_OVERRIDE;
   void writeToString(Value const& root, String& out);
 
@@ -1054,7 +1087,6 @@ private:
   CommentStyle::Enum cs_;
   String colonSymbol_;
   String nullSymbol_;
-  String endingLineFeedSymbol_;
   bool addChildValues_ : 1;
   bool indented_ : 1;
   bool useSpecialFloats_ : 1;
@@ -1065,15 +1097,21 @@ private:
 };
 BuiltStyledStreamWriter::BuiltStyledStreamWriter(
     String indentation, CommentStyle::Enum cs, String colonSymbol,
-    String nullSymbol, String endingLineFeedSymbol, bool useSpecialFloats,
-    bool emitUTF8, unsigned int precision, PrecisionType precisionType)
+    String nullSymbol, bool useSpecialFloats, bool emitUTF8,
+    unsigned int precision, PrecisionType precisionType)
     : rightMargin_(74), indentation_(JSONCPP_MOVE(indentation)), cs_(cs),
       colonSymbol_(JSONCPP_MOVE(colonSymbol)),
-      nullSymbol_(JSONCPP_MOVE(nullSymbol)),
-      endingLineFeedSymbol_(JSONCPP_MOVE(endingLineFeedSymbol)),
-      addChildValues_(false), indented_(false),
-      useSpecialFloats_(useSpecialFloats), emitUTF8_(emitUTF8),
-      precision_(precision), precisionType_(precisionType) {}
+      nullSymbol_(JSONCPP_MOVE(nullSymbol)), addChildValues_(false),
+      indented_(false), useSpecialFloats_(useSpecialFloats),
+      emitUTF8_(emitUTF8), precision_(precision),
+      precisionType_(precisionType) {}
+BuiltStyledStreamWriter::BuiltStyledStreamWriter(StreamWriterConfig cfg)
+    : rightMargin_(74), indentation_(JSONCPP_MOVE(cfg.indentation)), cs_(cfg.cs),
+      colonSymbol_(JSONCPP_MOVE(cfg.colonSymbol)),
+      nullSymbol_(JSONCPP_MOVE(cfg.nullSymbol)), addChildValues_(false),
+      indented_(false), useSpecialFloats_(cfg.useSpecialFloats),
+      emitUTF8_(cfg.emitUTF8), precision_(cfg.precision),
+      precisionType_(cfg.precisionType) {}
 void BuiltStyledStreamWriter::writeRoot(Value const& root) {
   addChildValues_ = false;
   indented_ = true;
@@ -1084,22 +1122,23 @@ void BuiltStyledStreamWriter::writeRoot(Value const& root) {
   indented_ = true;
   writeValue(root);
   writeCommentAfterValueOnSameLine(root);
-  out_.append(endingLineFeedSymbol_);
   out_.flush();
 }
 int BuiltStyledStreamWriter::write(Value const& root, OStream* sout) {
+  char buf[kWriterOutputBufferSize];
   sout_ = sout;
-  out_.attachStream(sout);
+  out_.attachStream(sout, buf);
   writeRoot(root);
-  out_.attachStream(JSONCPP_NULL);
+  out_.attachStream(JSONCPP_NULL, JSONCPP_NULL);
   sout_ = JSONCPP_NULL;
   return 0;
 }
 void BuiltStyledStreamWriter::writeToString(Value const& root, String& out) {
+  char buf[kWriterOutputBufferSize];
   sout_ = JSONCPP_NULL;
-  out_.attachString(&out);
+  out_.attachString(&out, buf);
   writeRoot(root);
-  out_.attachString(JSONCPP_NULL);
+  out_.attachString(JSONCPP_NULL, JSONCPP_NULL);
 }
 void BuiltStyledStreamWriter::writeValue(Value const& value) {
   switch (value.type()) {
@@ -1382,53 +1421,162 @@ bool BuiltStyledStreamWriter::hasCommentForValue(const Value& value) {
 ///////////////
 // StreamWriter
 
+namespace {
+
+// Length is derived from the literal, so a rename cannot silently leave a
+// stale hand-counted length behind. Array-reference parameter keeps this
+// C++03-valid (verified with VS2005 and gcc 4.7).
+template <size_t N>
+static bool equalsWriterLit(char const* b, char const* e,
+                            char const (&lit)[N]) {
+  return static_cast<size_t>(e - b) == N - 1 &&
+         std::memcmp(b, lit, N - 1) == 0;
+}
+
+static void parseStreamWriterSettings(Value const& settings,
+                                      StreamWriterConfig& cfg) {
+  // Single pass over the settings map avoids 8 separate map lookups + strlen()
+  // calls, while evaluating values and throwing in the exact original order.
+  if (!settings.isNull() && !settings.isObject()) {
+    // Trigger the same type-precondition failure as settings["indentation"].
+    (void)settings["indentation"];
+  }
+  Value const* vIndent = JSONCPP_NULL;
+  Value const* vCs = JSONCPP_NULL;
+  Value const* vPt = JSONCPP_NULL;
+  Value const* vEyc = JSONCPP_NULL;
+  Value const* vDnp = JSONCPP_NULL;
+  Value const* vUsf = JSONCPP_NULL;
+  Value const* vUtf8 = JSONCPP_NULL;
+  Value const* vPre = JSONCPP_NULL;
+  if (settings.isObject()) {
+    for (Value::const_iterator it = settings.begin(), itEnd = settings.end();
+         it != itEnd; ++it) {
+      char const* nameEnd = JSONCPP_NULL;
+      char const* name = it.memberName(&nameEnd);
+      if (!name)
+        continue;
+      size_t const len = static_cast<size_t>(nameEnd - name);
+      switch (len) {
+      case 8:
+        if (std::memcmp(name, "emitUTF8", 8) == 0)
+          vUtf8 = &(*it);
+        break;
+      case 9:
+        if (std::memcmp(name, "precision", 9) == 0)
+          vPre = &(*it);
+        break;
+      case 11:
+        if (std::memcmp(name, "indentation", 11) == 0)
+          vIndent = &(*it);
+        break;
+      case 12:
+        if (std::memcmp(name, "commentStyle", 12) == 0)
+          vCs = &(*it);
+        break;
+      case 13:
+        if (std::memcmp(name, "precisionType", 13) == 0)
+          vPt = &(*it);
+        break;
+      case 16:
+        if (std::memcmp(name, "useSpecialFloats", 16) == 0)
+          vUsf = &(*it);
+        break;
+      case 20:
+        if (std::memcmp(name, "dropNullPlaceholders", 20) == 0)
+          vDnp = &(*it);
+        break;
+      case 23:
+        if (std::memcmp(name, "enableYAMLCompatibility", 23) == 0)
+          vEyc = &(*it);
+        break;
+      default:
+        break;
+      }
+    }
+  }
+
+  if (vIndent) {
+    char const* b = JSONCPP_NULL;
+    char const* e = JSONCPP_NULL;
+    if (vIndent->getString(&b, &e)) {
+      cfg.indentation.assign(b, static_cast<size_t>(e - b));
+    } else {
+      cfg.indentation = vIndent->asString();
+    }
+  }
+
+  String csFallback;
+  char const* csB = "";
+  char const* csE = csB;
+  if (vCs) {
+    if (!vCs->getString(&csB, &csE)) {
+      csFallback = vCs->asString();
+      csB = csFallback.data();
+      csE = csB + csFallback.size();
+    }
+  }
+
+  String ptFallback;
+  char const* ptB = "";
+  char const* ptE = ptB;
+  if (vPt) {
+    if (!vPt->getString(&ptB, &ptE)) {
+      ptFallback = vPt->asString();
+      ptB = ptFallback.data();
+      ptE = ptB + ptFallback.size();
+    }
+  }
+
+  const bool eyc = vEyc ? vEyc->asBool() : false;
+  const bool dnp = vDnp ? vDnp->asBool() : false;
+  cfg.useSpecialFloats = vUsf ? vUsf->asBool() : false;
+  cfg.emitUTF8 = vUtf8 ? vUtf8->asBool() : false;
+  unsigned int pre = vPre ? vPre->asUInt() : 0U;
+
+  if (equalsWriterLit(csB, csE, "All")) {
+    cfg.cs = CommentStyle::All;
+  } else if (equalsWriterLit(csB, csE, "None")) {
+    cfg.cs = CommentStyle::None;
+  } else {
+    throwRuntimeError("commentStyle must be 'All' or 'None'");
+  }
+
+  if (equalsWriterLit(ptB, ptE, "significant")) {
+    cfg.precisionType = significantDigits;
+  } else if (equalsWriterLit(ptB, ptE, "decimal")) {
+    cfg.precisionType = decimalPlaces;
+  } else {
+    throwRuntimeError("precisionType must be 'significant' or 'decimal'");
+  }
+
+  if (eyc) {
+    cfg.colonSymbol.assign(": ", 2);
+  } else if (cfg.indentation.empty()) {
+    cfg.colonSymbol.assign(":", 1);
+  } else {
+    cfg.colonSymbol.assign(" : ", 3);
+  }
+
+  if (!dnp) {
+    cfg.nullSymbol.assign("null", 4);
+  }
+  if (pre > 17)
+    pre = 17;
+  cfg.precision = pre;
+}
+
+} // namespace
+
 StreamWriter::StreamWriter() : sout_(JSONCPP_NULL) {}
 StreamWriter::~StreamWriter() {}
 StreamWriter::Factory::~Factory() {}
 StreamWriterBuilder::StreamWriterBuilder() { setDefaults(&settings_); }
 StreamWriterBuilder::~StreamWriterBuilder() {}
 StreamWriter* StreamWriterBuilder::newStreamWriter() const {
-  String indentation = settings_["indentation"].asString();
-  const String cs_str = settings_["commentStyle"].asString();
-  const String pt_str = settings_["precisionType"].asString();
-  const bool eyc = settings_["enableYAMLCompatibility"].asBool();
-  const bool dnp = settings_["dropNullPlaceholders"].asBool();
-  const bool usf = settings_["useSpecialFloats"].asBool();
-  const bool emitUTF8 = settings_["emitUTF8"].asBool();
-  unsigned int pre = settings_["precision"].asUInt();
-  CommentStyle::Enum cs = CommentStyle::All;
-  if (cs_str == "All") {
-    cs = CommentStyle::All;
-  } else if (cs_str == "None") {
-    cs = CommentStyle::None;
-  } else {
-    throwRuntimeError("commentStyle must be 'All' or 'None'");
-  }
-  PrecisionType precisionType(significantDigits);
-  if (pt_str == "significant") {
-    precisionType = significantDigits;
-  } else if (pt_str == "decimal") {
-    precisionType = decimalPlaces;
-  } else {
-    throwRuntimeError("precisionType must be 'significant' or 'decimal'");
-  }
-  String colonSymbol = " : ";
-  if (eyc) {
-    colonSymbol = ": ";
-  } else if (indentation.empty()) {
-    colonSymbol = ":";
-  }
-  String nullSymbol = "null";
-  if (dnp) {
-    nullSymbol.clear();
-  }
-  if (pre > 17)
-    pre = 17;
-  String endingLineFeedSymbol;
-  return new BuiltStyledStreamWriter(
-      JSONCPP_MOVE(indentation), cs, JSONCPP_MOVE(colonSymbol),
-      JSONCPP_MOVE(nullSymbol), JSONCPP_MOVE(endingLineFeedSymbol), usf,
-      emitUTF8, pre, precisionType);
+  StreamWriterConfig cfg;
+  parseStreamWriterSettings(settings_, cfg);
+  return new BuiltStyledStreamWriter(cfg);
 }
 static void getValidWriterKeys(std::set<String>* valid_keys) {
   valid_keys->clear();
@@ -1464,39 +1612,65 @@ Value& StreamWriterBuilder::operator[](const String& key) {
 // static
 void StreamWriterBuilder::setDefaults(Json::Value* settings) {
   //! [StreamWriterBuilderDefaults]
-  (*settings)["commentStyle"] = "All";
-  (*settings)["indentation"] = "\t";
-  (*settings)["enableYAMLCompatibility"] = false;
-  (*settings)["dropNullPlaceholders"] = false;
-  (*settings)["useSpecialFloats"] = false;
-  (*settings)["emitUTF8"] = false;
-  (*settings)["precision"] = 17;
-  (*settings)["precisionType"] = "significant";
+  (*settings)[StaticString("commentStyle")] = StaticString("All");
+  (*settings)[StaticString("indentation")] = StaticString("\t");
+  (*settings)[StaticString("enableYAMLCompatibility")] = false;
+  (*settings)[StaticString("dropNullPlaceholders")] = false;
+  (*settings)[StaticString("useSpecialFloats")] = false;
+  (*settings)[StaticString("emitUTF8")] = false;
+  (*settings)[StaticString("precision")] = 17;
+  (*settings)[StaticString("precisionType")] = StaticString("significant");
   //! [StreamWriterBuilderDefaults]
 }
 
+// Default writer settings, obtained by running the very same translation the
+// builder uses, so operator<< cannot drift from StreamWriterBuilder.
+static void parseDefaultStreamWriterSettings(StreamWriterConfig& cfg) {
+  Value defaults;
+  StreamWriterBuilder::setDefaults(&defaults);
+  parseStreamWriterSettings(defaults, cfg);
+}
+
 String writeString(StreamWriter::Factory const& factory, Value const& root) {
-  StreamWriterPtr const writer(factory.newStreamWriter());
 #if defined(_CPPRTTI) || defined(__GXX_RTTI)
-  if (BuiltStyledStreamWriter* built =
-          dynamic_cast<BuiltStyledStreamWriter*>(writer)) {
+  // Exact type match preserves any subclass of StreamWriterBuilder that
+  // overrides newStreamWriter(), while keeping standard calls heap-free for
+  // the writer object.
+  if (typeid(factory) == typeid(StreamWriterBuilder)) {
+    StreamWriterBuilder const& sb =
+        static_cast<StreamWriterBuilder const&>(factory);
+    StreamWriterConfig cfg;
+    parseStreamWriterSettings(sb.settings_, cfg);
+    BuiltStyledStreamWriter built(cfg);
     String out;
-    built->writeToString(root, out);
-    delete writer;
+    built.writeToString(root, out);
     return out;
   }
 #endif
+  // Declared before the guard so the writer is deleted while the stream and
+  // string it may still reference are alive (subclasses may write in their
+  // destructor).
   OStringStream sout;
-  writer->write(root, &sout);
-  delete writer;
+  StreamWriterGuard guard(factory.newStreamWriter());
+#if defined(_CPPRTTI) || defined(__GXX_RTTI)
+  if (BuiltStyledStreamWriter* built =
+          dynamic_cast<BuiltStyledStreamWriter*>(guard.writer)) {
+    String out;
+    built->writeToString(root, out);
+    return out;
+  }
+#endif
+  // Any other StreamWriter must see a real stream, matching the previous
+  // OStringStream contract (positioning, rdbuf(), destructor-time writes).
+  guard.writer->write(root, &sout);
   return sout.str();
 }
 
 OStream& operator<<(OStream& sout, Value const& root) {
-  StreamWriterBuilder builder;
-  StreamWriterPtr const writer(builder.newStreamWriter());
-  writer->write(root, &sout);
-  delete writer;
+  StreamWriterConfig cfg;
+  parseDefaultStreamWriterSettings(cfg);
+  BuiltStyledStreamWriter built(cfg);
+  built.write(root, &sout);
   return sout;
 }
 
