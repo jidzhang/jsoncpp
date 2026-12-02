@@ -76,6 +76,34 @@ If you are using the [Meson Build System](http://mesonbuild.com), then you can g
 ### Other ways
 If you have trouble, see the [Wiki](https://github.com/open-source-parsers/jsoncpp/wiki), or post a question as an Issue.
 
+## Benchmarks
+
+Measured with [miloyip/nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark) on Windows x64 (MSVC 2019 `/O2 /MT /std:c++17`) across its three standard datasets (`canada.json` 2.15 MB, `citm_catalog.json` 1.65 MB, `twitter.json` 0.60 MB). Throughput numbers are geometric means of 4 interleaved rounds (10 trials/round, `USE_MEMORYSTAT=0`); conformance and DOM memory/allocation counts are measured with `USE_MEMORYSTAT=1`.
+
+### Throughput (GeoMean MB/s, median ms for `canada` / `citm` / `twitter`)
+
+| Library | Parse | Stringify | Prettify | Statistics |
+|---|---:|---:|---:|---:|
+| **JsonCpp (this fork)** | **165.4 MB/s** (`38.3 / 5.30 / 2.32 ms`) | **353.5 MB/s** (`34.0 / 1.26 / 1.13 ms`) | **258.5 MB/s** (`39.3 / 2.22 / 1.41 ms`) | **2092.6 MB/s** |
+| JsonCpp (upstream `master` 1.10.0) | 80.6 MB/s (`115.5 / 8.53 / 4.13 ms`) | 129.1 MB/s (`49.2 / 5.26 / 3.83 ms`) | 96.8 MB/s (`61.2 / 8.12 / 4.72 ms`) | 1803.3 MB/s |
+| cJSON | 239.5 MB/s (`24.8 / 3.62 / 1.73 ms`) | 317.2 MB/s (`63.0 / 1.24 / 0.86 ms`) | 288.2 MB/s (`62.5 / 1.42 / 1.00 ms`) | 5145.5 MB/s |
+| nlohmann/json | 424.5 MB/s (`6.25 / 2.84 / 1.57 ms`) | 1876.3 MB/s (`4.82 / 0.33 / 0.21 ms`) | 963.0 MB/s (`9.72 / 0.97 / 0.25 ms`) | 5836.0 MB/s |
+| RapidJSON | 786.1 MB/s (`3.40 / 1.29 / 1.00 ms`) | 963.3 MB/s (`6.98 / 0.72 / 0.48 ms`) | 643.7 MB/s (`11.4 / 1.12 / 0.62 ms`) | 14988.3 MB/s |
+| yyjson | 2305.9 MB/s (`1.82 / 0.65 / 0.15 ms`) | 3690.9 MB/s (`1.95 / 0.21 / 0.10 ms`) | 1850.2 MB/s (`5.81 / 0.42 / 0.14 ms`) | 11902.3 MB/s |
+
+### Conformance & DOM Memory
+
+| Library | Conformance | `canada.json` DOM (allocs) | `citm_catalog.json` DOM (allocs) | `twitter.json` DOM (allocs) |
+|---|---:|---:|---:|---:|
+| **JsonCpp (this fork)** | **127 / 136** | 19.59 MB (**279k**) | 5.29 MB (**81k**) | 1.40 MB (**19k**) |
+| JsonCpp (upstream `master` 1.10.0) | 127 / 136 | 19.59 MB (721k) | 5.29 MB (82k) | 1.40 MB (22k) |
+| cJSON | 123 / 136 | 10.20 MB (278k) | 2.57 MB (79k) | 1.23 MB (34k) |
+| nlohmann/json | 135 / 136 | 4.09 MB (113k) | 3.46 MB (62k) | 1.64 MB (29k) |
+| RapidJSON (default) | 117 / 136 | 3.02 MB (62) | 1.07 MB (30) | 0.76 MB (26) |
+| yyjson | 136 / 136 | 7.87 MB (3) | 3.29 MB (3) | 1.20 MB (3) |
+
+Compared to upstream JsonCpp `master`, this fork delivers **2.05x** parse, **2.74x** compact stringify (**4.17x** on `citm_catalog.json`), and **2.67x** prettify throughput while cutting parse-time heap allocations by up to **61%** (`canada.json`) with identical conformance (`127/136`). Remaining gaps versus `nlohmann/json`, `RapidJSON`, and `yyjson` stem from preserving JsonCpp's `std::map`-backed array storage and `snprintf("%.17g")` float formatting for ABI/compatibility reasons.
+
 ## License
 
 See the `LICENSE` file for details. In summary, JsonCpp is licensed under the
