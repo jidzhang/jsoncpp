@@ -103,7 +103,7 @@ which does not print back as `00.11.0`).
 | 94cda30 | `Comments::set` rearrangement (#1278) | small, candidate for the next pass. Review-report L6 turned out to be already fixed here (`Comments::has/get` do carry bounds checks) |
 | c9a9762 | "minor fixes for 64 bits" in `json_writer.cpp` | needs a line-by-line look; not classified as security |
 
-Review-report items still unfixed and absent upstream: L3, L5, L8.
+Review-report items still unfixed and absent upstream: L3, L8 (left alone on purpose: cosmetic offset skew; misuse with unrelated iterators).
 
 ## E. Fixed locally after the 2026-12-05 security review (permanent forks)
 
@@ -117,6 +117,7 @@ Upstream has no fix for any of these. Each has a test that failed before the fix
 | security-review L8 | deprecated `Reader` rescanned the whole same-line comment prefix per comment (quadratic; 80k comments took 4.4 s) | `CharReaderTest/legacyCommentsAfterValueScanLinearly` |
 | security-review L11 | `Path` numeric index wrapped around (`[4294967296]` addressed element 0) | `ValueTest/pathIndexOverflowIsOutOfRange` |
 | review-report L2 | a stray UTF-8 continuation byte swallowed the following character instead of becoming one U+FFFD | `StreamWriterTest/strayContinuationByteIsReplaced` |
+| review-report L5 | `Value::insert(i, std::move(arr[j]))` read its source after the shift had overwritten it (C++11 builds) | `ValueTest/insertMoveOfOwnElement` |
 | review-report L4 | `copyPayload` released the target before duplicating, leaving it dangling on `bad_alloc` | `ValueTest/copyPayloadKeepsCommentsAndOffsets` (contract only; the allocation failure cannot be provoked) |
 | security-review L9 | `precision` of 0 or above 17 silently mangled every real; `StreamWriterBuilder::validate` now reports it | `StreamWriterTest/precisionIsValidated` |
 

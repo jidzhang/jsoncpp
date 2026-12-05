@@ -5305,6 +5305,49 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, trailingSlashStarSlashIsUnterminated) {
 // "Missing ':'" there (CharReaderTest/parseComment, upstream #1502) and this
 // fork keeps that behaviour.
 
+#if JSONCPP_CXX_STD_11
+JSONTEST_FIXTURE_LOCAL(ValueTest, insertMoveOfOwnElement) {
+  // The moved-from value may be an element of the same array; the shift used
+  // to overwrite it before it was stored (review-report L5).
+  Json::Value array;
+  array.append("zero");
+  array.append("one");
+  array.append("two");
+  JSONTEST_ASSERT(array.insert(0, std::move(array[2])));
+  JSONTEST_ASSERT_EQUAL(4u, array.size());
+  JSONTEST_ASSERT_STRING_EQUAL("two", array[0].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("zero", array[1].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("one", array[2].asString());
+  // The source element was moved from.
+  JSONTEST_ASSERT(array[3].isNull());
+
+  Json::Value middle;
+  middle.append("a");
+  middle.append("b");
+  JSONTEST_ASSERT(middle.insert(1, std::move(middle[0])));
+  JSONTEST_ASSERT_EQUAL(3u, middle.size());
+  JSONTEST_ASSERT(middle[0].isNull());
+  JSONTEST_ASSERT_STRING_EQUAL("a", middle[1].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("b", middle[2].asString());
+
+  // The lvalue overload still copies and leaves the source in place.
+  Json::Value copied;
+  copied.append("x");
+  copied.append("y");
+  JSONTEST_ASSERT(copied.insert(0, copied[1]));
+  JSONTEST_ASSERT_EQUAL(3u, copied.size());
+  JSONTEST_ASSERT_STRING_EQUAL("y", copied[0].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("y", copied[2].asString());
+
+  // An out-of-range index still fails and leaves the array untouched.
+  Json::Value untouched(Json::arrayValue);
+  untouched.append(1);
+  JSONTEST_ASSERT(!untouched.insert(5, std::move(untouched[0])));
+  JSONTEST_ASSERT_EQUAL(1u, untouched.size());
+  JSONTEST_ASSERT_EQUAL(1, untouched[0].asInt());
+}
+#endif
+
 JSONTEST_FIXTURE_LOCAL(ValueTest, pathIndexOverflowIsOutOfRange) {
   // "4294967296" used to wrap around to 0 and address the first element.
   Json::Value root(Json::arrayValue);

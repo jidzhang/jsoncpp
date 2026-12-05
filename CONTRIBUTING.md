@@ -8,11 +8,9 @@ Using cmake or meson you can generate an XCode, Visual Studio, Unix Makefile, Ni
 An example of a common Meson/Ninja environment is described next.
 
 ## Building and testing with Meson/Ninja
-Thanks to David Seifert (@SoapGentoo), we (the maintainers) now use
-[meson](http://mesonbuild.com/) and [ninja](https://ninja-build.org/) to build
-for debugging, as well as for continuous integration (see
-[`./.travis_scripts/meson_builder.sh`](./.travis_scripts/meson_builder.sh) ). Other systems may work, but minor
-things like version strings might break.
+[meson](http://mesonbuild.com/) and [ninja](https://ninja-build.org/) can be
+used to build for debugging. Other systems may work, but minor things like
+version strings might break.
 
 First, install both meson (which requires Python3) and ninja.
 If you wish to install to a directory other than /usr/local, set an environment variable called DESTDIR with the desired path:
@@ -65,11 +63,9 @@ In the instructions below, replace `path/to/jsontest` with the path of the
 
 ## Building the documentation
 
-Run the Python script `doxybuild.py` from the top directory:
-
-    python doxybuild.py --doxygen=$(which doxygen) --open --with-dot
-
-See `doxybuild.py --help` for options.
+The API reference is generated with Doxygen from `doc/web_doxyfile.in`; the
+published copy for the upstream project is at
+https://open-source-parsers.github.io/jsoncpp-docs/doxygen/index.html.
 
 ## Adding a reader/writer test
 

@@ -1297,27 +1297,52 @@ Value& Value::append(const Value& value) {
 }
 #endif
 
+namespace {
+// Body of Value::insert(): move [index, size) up by one, store newValue.
+// T is `const Value` in the C++03 build (JSONCPP_MOVE is the identity there).
+template <typename T>
+bool insertArrayValue(Value& array, ArrayIndex index, T& newValue) {
+  JSON_ASSERT_MESSAGE(array.type() == nullValue || array.type() == arrayValue,
+                      "in Json::Value::insert: requires arrayValue");
+  ArrayIndex length = array.size();
+  if (index > length) {
+    return false;
+  }
+  for (ArrayIndex i = length; i > index; i--) {
+    array[i] = JSONCPP_MOVE(array[i - 1]);
+  }
+  array[index] = JSONCPP_MOVE(newValue);
+  return true;
+}
+} // namespace
+
 #if JSONCPP_CXX_STD_11
 bool Value::insert(ArrayIndex index, const Value& newValue) {
   return insert(index, Value(newValue));
 }
 
 bool Value::insert(ArrayIndex index, Value&& newValue) {
+  // newValue may name an element of this very array:
+  //   arr.insert(0, std::move(arr[2]))
+  // The shift overwrites that element before it is read, which used to store
+  // the wrong value (review-report L5). Move such a source out first, but
+  // only for an index the insert will accept: an out-of-range insert must
+  // leave the array untouched.
+  if (type() == arrayValue && index <= size()) {
+    for (ArrayIndex i = 0; i < size(); i++) {
+      if (&(*this)[i] == &newValue) {
+        Value detached(JSONCPP_MOVE(newValue));
+        return insertArrayValue(*this, index, detached);
+      }
+    }
+  }
+  return insertArrayValue(*this, index, newValue);
+}
 #else
 bool Value::insert(ArrayIndex index, const Value& newValue) {
-#endif
-  JSON_ASSERT_MESSAGE(type() == nullValue || type() == arrayValue,
-                      "in Json::Value::insert: requires arrayValue");
-  ArrayIndex length = size();
-  if (index > length) {
-    return false;
-  }
-  for (ArrayIndex i = length; i > index; i--) {
-    (*this)[i] = JSONCPP_MOVE((*this)[i - 1]);
-  }
-  (*this)[index] = JSONCPP_MOVE(newValue);
-  return true;
+  return insertArrayValue(*this, index, newValue);
 }
+#endif
 Value Value::get(char const* begin, char const* end,
                  Value const& defaultValue) const {
   Value const* found = find(begin, end);

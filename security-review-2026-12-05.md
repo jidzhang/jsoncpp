@@ -14,7 +14,7 @@
 
 ## 0.1 处置状态（2026-12-05 修复轮）
 
-修复后全部门禁：src / dist / flat 各 **168**，VS2005 x86+x64 各 **145**，旧 gcc 7 格（C++98 **145** / C++11 **168** / C++17 **169**），`run_test_extra` PASSED，`_copies_check` DIFF_COUNT=0，CMake 全量重建 EXIT=0（单元 168 + reader/writer 69×3）。新增的回归测试已对着修改前的 `json_reader.cpp` / `json_value.cpp` / `json_writer.cpp` 分别编译运行过，恰在对应测试上失败。
+修复后全部门禁：src / dist / flat 各 **169**，VS2005 x86+x64 各 **145**，旧 gcc 7 格（C++98 **145** / C++11 **169** / C++17 **170**），`run_test_extra` PASSED，`_copies_check` DIFF_COUNT=0，CMake 全量重建 EXIT=0（单元 169 + reader/writer 69×3）。新增的回归测试已对着修改前的 `json_reader.cpp` / `json_value.cpp` / `json_writer.cpp` 分别编译运行过，恰在对应测试上失败。
 
 | ID | 状态 | 说明 |
 |---|---|---|
@@ -33,13 +33,13 @@
 | L11 | 已修 | 溢出下标饱和为越界，`make()` 抛 `LogicError`；`pathIndexOverflowIsOutOfRange` |
 | L12、L13 | 不改行为 | 上游设计 / 已知分叉 |
 | L14、L15、L16、L17 | 未处理 | 均为既有上游取舍或前置条件，本轮不动 |
-| L18 | 部分已修 | L1、L2、L4、L7 已修（L7 即上游 #1706）；L3、L5、L8 仍未修 |
+| L18 | 部分已修 | L1、L2、L4、L5、L7 已修（L7 即上游 #1706）；L3、L8 判断收益太小，有意不修 |
 | S3 | 已修 | 参数越界、NUL 截断、reader 泄漏 |
 | S4 | 已修 | `gen_copies.bat` 转 CRLF |
 | S5 | 已修 | `subprocess` 参数列表，不再拼 shell 字符串 |
 | S6 | 已修 | `io.open(..., encoding="utf-8")` |
 | S7 | 未处理 | 保留上游默认值；`AGENTS.md` 改为如实说明默认是 C++11 |
-| S8、S9 | 未处理 | 删除上游 CI / devtools 残留属于取舍，留待决定 |
+| S8、S9 | 已处理（2026-12-05 第二次提交） | 按用户决定删除：`appveyor.yml`（含令牌）、`.travis.yml` 与 `.travis_scripts/`、Python 2 专用脚本（`test/pyjsontestrunner.py`、`test/generate_expected.py`、`doxybuild.py`、`devtools/{antglob,batchbuild,licenseupdater}.py` 及其 json 配置）；`CONTRIBUTING.md`、`dev.makefile`、`.gitattributes` 中的引用同步清理。`CTestConfig.cmake`、`dev.makefile` 其余目标与 `devtools/{fixeol,tarball}.py` 未动 |
 | S10 | 误报撤回 | 审查时误以为 `src-flat/` 在 `src/` 下；中途加的 `-prune` 是死代码，已还原脚本 |
 | S11 | 已修 | 示例检查 `argc` 并加 `try/catch` |
 | D1 | 已修 | `AGENTS.md` 更正 configure 说明与测试数 |
