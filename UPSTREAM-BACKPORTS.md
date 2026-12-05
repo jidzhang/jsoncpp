@@ -15,6 +15,11 @@ Status values:
   of code this tree does not have)
 - **open** -- applicable, not done yet
 
+Item identifiers of the form `review-report #n` / `review-report Ln` refer
+to the numbered findings of a 2026-07 defect analysis whose report has since
+been removed; the tables below carry each finding's description, so the
+identifiers are kept as stable labels.
+
 Re-derive the commit list with:
 
     git -C <upstream> log --format="%h %s" 7c186e5..b5ab350 -- src/lib_json include/json

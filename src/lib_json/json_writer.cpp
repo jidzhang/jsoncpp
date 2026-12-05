@@ -316,7 +316,8 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
 
   if (firstByte < 0xE0) {
     // 0x80-0xBF is a stray continuation byte, not a lead; report it without
-    // swallowing the character that follows (review-report L2).
+    // swallowing the character that follows (former review-report L2, see
+    // UPSTREAM-BACKPORTS.md).
     if (firstByte < 0xC0)
       return REPLACEMENT_CHARACTER;
 

@@ -31,8 +31,7 @@ Key differences from upstream:
 - **Additional RFC 8259 fixes**: rejects non-standard numbers (`-`, `+5`, `-.5`,
   `1.`, `1e+`) and malformed UTF-16 surrogate pairs, fixes `asInt64`/`asUInt64`
   boundary checks and `Path::make` type-mismatch safety. See
-  [UPSTREAM-BACKPORTS.md](UPSTREAM-BACKPORTS.md) and
-  [review-report.md](review-report.md).
+  [UPSTREAM-BACKPORTS.md](UPSTREAM-BACKPORTS.md).
 - **Optimized parse & write hot paths**: 1.9x-2.9x faster than upstream
   `master` (up to 4.4x on serialization and ~5x on small-payload writes) with
   up to 61% fewer parse allocations.

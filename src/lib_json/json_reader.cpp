@@ -351,7 +351,8 @@ bool Reader::readToken(Token& token) {
     // getNextChar() returns 0 both at the end of the document and for an
     // embedded NUL byte. Only the former is end-of-stream; a NUL inside the
     // buffer is a syntax error, otherwise it hides everything after it from
-    // failIfExtra (review-report II.5). token.start_ still holds the position
+    // failIfExtra (former review-report II.5, see UPSTREAM-BACKPORTS.md).
+    // token.start_ still holds the position
     // from before that byte was consumed, so it tells the two cases apart.
     {
       bool const atEnd = (token.start_ == end_);
@@ -1620,7 +1621,8 @@ bool OurReader::readToken(Token& token) {
     // getNextChar() returns 0 both at the end of the document and for an
     // embedded NUL byte. Only the former is end-of-stream; a NUL inside the
     // buffer is a syntax error, otherwise it hides everything after it from
-    // failIfExtra (review-report II.5). token.start_ still holds the position
+    // failIfExtra (former review-report II.5, see UPSTREAM-BACKPORTS.md).
+    // token.start_ still holds the position
     // from before that byte was consumed, so it tells the two cases apart.
     {
       bool const atEnd = (token.start_ == end_);

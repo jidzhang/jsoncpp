@@ -1325,7 +1325,8 @@ bool Value::insert(ArrayIndex index, Value&& newValue) {
   // newValue may name an element of this very array:
   //   arr.insert(0, std::move(arr[2]))
   // The shift overwrites that element before it is read, which used to store
-  // the wrong value (review-report L5). Move such a source out first, but
+  // the wrong value (former review-report L5, see
+  // UPSTREAM-BACKPORTS.md). Move such a source out first, but
   // only for an index the insert will accept: an out-of-range insert must
   // leave the array untouched.
   if (type() == arrayValue && index <= size()) {

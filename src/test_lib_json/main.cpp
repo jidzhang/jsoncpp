@@ -5227,7 +5227,7 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, singleQuotedStringKeepsDoubleQuote) {
 JSONTEST_FIXTURE_LOCAL(CharReaderTest, embeddedNulIsNotEndOfStream) {
   // getNextChar() yields 0 both at the end and for a NUL byte. A NUL inside
   // the buffer used to end the document, hiding everything after it from
-  // failIfExtra (review-report II.5).
+  // failIfExtra (former review-report II.5, see UPSTREAM-BACKPORTS.md).
   Json::CharReaderBuilder b;
   b.settings_["failIfExtra"] = true;
   CharReaderPtr reader(b.newCharReader());
@@ -5270,7 +5270,7 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, embeddedNulIsNotEndOfStream) {
 
 JSONTEST_FIXTURE_LOCAL(CharReaderTest, trailingSlashStarSlashIsUnterminated) {
   // "/*/" is "/*" followed by nothing: the final '/' may not close a comment
-  // that has no body (review-report L1).
+  // that has no body (former review-report L1, see UPSTREAM-BACKPORTS.md).
   Json::CharReaderBuilder b;
   b.settings_["failIfExtra"] = true;
   CharReaderPtr reader(b.newCharReader());
@@ -5308,7 +5308,7 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, trailingSlashStarSlashIsUnterminated) {
 #if JSONCPP_CXX_STD_11
 JSONTEST_FIXTURE_LOCAL(ValueTest, insertMoveOfOwnElement) {
   // The moved-from value may be an element of the same array; the shift used
-  // to overwrite it before it was stored (review-report L5).
+  // to overwrite it before it was stored (former review-report L5, see UPSTREAM-BACKPORTS.md).
   Json::Value array;
   array.append("zero");
   array.append("one");

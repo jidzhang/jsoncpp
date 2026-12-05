@@ -1,6 +1,6 @@
 # jsoncpp Project Notes
 
-This directory is a maintained fork of jsoncpp based on upstream tag `00.11.0` (2020-04-30: the "third branch" whose single source builds as both C++03 and C++11; upstream master dropped C++03 in 2025), with upstream fixes, public APIs, CMake build system, and performance optimizations backported alongside local fixes. It is not the pristine upstream release. Version control here is **git** (`origin` -> `git@github.com:jidzhang/jsoncpp.git`). Per-upstream-commit status of every backport: `UPSTREAM-BACKPORTS.md`; defect analysis: `review-report.md`.
+This directory is a maintained fork of jsoncpp based on upstream tag `00.11.0` (2020-04-30: the "third branch" whose single source builds as both C++03 and C++11; upstream master dropped C++03 in 2025), with upstream fixes, public APIs, CMake build system, and performance optimizations backported alongside local fixes. It is not the pristine upstream release. Version control here is **git** (`origin` -> `git@github.com:jidzhang/jsoncpp.git`). Per-upstream-commit status of every backport and of every defect fixed here: `UPSTREAM-BACKPORTS.md`.
 
 ## One source copy; dist/ and src-flat/ are generated, not tracked
 
