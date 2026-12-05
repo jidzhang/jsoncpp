@@ -18,6 +18,14 @@ project(
   meson_version : '>= 0.49.0')
 
 
+# The sources are UTF-8. Without /utf-8 MSVC reads them as the system code
+# page (C4819) and converts the \u escapes in narrow literals to that
+# code page, which breaks every test that feeds such literals through the
+# reader/writer.
+if meson.get_compiler('cpp').get_id() == 'msvc'
+  add_project_arguments('/utf-8', language: 'cpp')
+endif
+
 jsoncpp_headers = files([
   'include/json/allocator.h',
   'include/json/assertions.h',

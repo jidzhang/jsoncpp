@@ -7,6 +7,7 @@ Works with python2.6+ and python3.4+.
 Example of invocation (must be invoked from json-cpp top directory):
 python amalgamate.py
 """
+import io
 import os
 import os.path
 import sys
@@ -32,7 +33,9 @@ class AmalgamationFile:
             self.add_text("// " + "/"*70)
             self.add_text("")
         add_marker("Beginning")
-        f = open(os.path.join(self.top_dir, relative_input_path), "rt")
+        # Explicit UTF-8: the default locale codec (GBK on this machine) would
+        # raise on, or transcode, non-ASCII source bytes.
+        f = io.open(os.path.join(self.top_dir, relative_input_path), "rt", encoding="utf-8")
         content = f.read()
         if wrap_in_comment:
             content = "/*\n" + content + "\n*/"

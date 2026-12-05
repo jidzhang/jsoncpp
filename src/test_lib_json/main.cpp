@@ -10,8 +10,17 @@
 #pragma warning(disable : 4996)
 #endif
 
+// ValueTest/CZStringCoverage exercises the private Value::CZString; Value
+// grants friendship to ::ValueTest in this translation unit only (see
+// value.h). The declaration must precede the json headers.
+struct ValueTest;
+#define JSONCPP_UNIT_TEST_FRIEND_VALUE_TEST 1
+
 #include "fuzz.h"
 #include "jsontest.h"
+#undef JSONCPP_UNIT_TEST_FRIEND_VALUE_TEST
+#include <clocale>
+#include <cstddef>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +77,7 @@ static std::deque<JsonTest::TestCaseFactory> local_;
   JSONTEST_FIXTURE_V2(FixtureType, name, local_)
 
 struct ValueTest : JsonTest::TestCase {
+  void runCZStringTests(); // used by CZStringCoverage
   Json::Value null_;
   Json::Value emptyArray_;
   Json::Value emptyObject_;
@@ -2797,14 +2807,16 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, unicode) {
 // Regression test for upstream #1178: C0 control characters must be escaped
 // even when emitUTF8 is on. Before the fix they were emitted raw, producing
 // invalid JSON that jsoncpp itself could not read back.
+// How the writers escape each C0 control character (U+0000..U+001F).
+static const char* const kControlCharEscapes[] = {
+    "\\u0000", "\\u0001", "\\u0002", "\\u0003", "\\u0004", "\\u0005",
+    "\\u0006", "\\u0007", "\\b",     "\\t",     "\\n",     "\\u000b",
+    "\\f",     "\\r",     "\\u000e", "\\u000f", "\\u0010", "\\u0011",
+    "\\u0012", "\\u0013", "\\u0014", "\\u0015", "\\u0016", "\\u0017",
+    "\\u0018", "\\u0019", "\\u001a", "\\u001b", "\\u001c", "\\u001d",
+    "\\u001e", "\\u001f"};
+
 JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharactersWithUTF8) {
-  static const char* const kShort[] = {
-      "\\u0000", "\\u0001", "\\u0002", "\\u0003", "\\u0004", "\\u0005",
-      "\\u0006", "\\u0007", "\\b",     "\\t",     "\\n",     "\\u000b",
-      "\\f",     "\\r",     "\\u000e", "\\u000f", "\\u0010", "\\u0011",
-      "\\u0012", "\\u0013", "\\u0014", "\\u0015", "\\u0016", "\\u0017",
-      "\\u0018", "\\u0019", "\\u001a", "\\u001b", "\\u001c", "\\u001d",
-      "\\u001e", "\\u001f"};
   Json::StreamWriterBuilder b;
   b.settings_["emitUTF8"] = true;
   Json::CharReaderBuilder rb;
@@ -2813,7 +2825,7 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharactersWithUTF8) {
     Json::Value root;
     root["test"] = std::string(1, static_cast<char>(i));
     const Json::String expected =
-        Json::String("{\n\t\"test\" : \"") + kShort[i] + "\"\n}";
+        Json::String("{\n\t\"test\" : \"") + kControlCharEscapes[i] + "\"\n}";
     const Json::String written = Json::writeString(b, root);
     JSONTEST_ASSERT_STRING_EQUAL(expected, written);
     // The output must round-trip through jsoncpp's own reader.
@@ -4713,6 +4725,607 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, getStructuredErrors) {
   };
   DummyCharReader dummy;
   JSONTEST_ASSERT(dummy.getStructuredErrors().empty());
+}
+
+
+// ---------------------------------------------------------------------------
+// Tests carried over from upstream master (b5ab350..93acc7b and earlier
+// fixtures this fork did not have), 2026-12-05. Written for C++03 unless a
+// test needs move semantics or range-for, in which case it is gated.
+// ---------------------------------------------------------------------------
+
+// Bytes walked by containsNewLine(); lets a test assert linear comment
+// handling without wall-clock timing. Not part of the supported public API.
+namespace Json {
+size_t& newlineScanByteCountForTesting();
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseCommentsAfterValueScansLinearly) {
+  // A value, then a comment whose only newline is at its end, then many
+  // trailing comments. Comment handling must scan the value->comment gap a
+  // bounded number of times, not once per trailing comment (upstream #1689).
+  const int kFiller = 256;
+  const int kComments = 1000;
+  std::string doc = "[0 /*";
+  doc.append(kFiller, 'a');
+  doc += "\n*/";
+  for (int i = 0; i < kComments; ++i)
+    doc += "/*c*/";
+  doc += "]";
+
+  Json::CharReaderBuilder b;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+
+  Json::newlineScanByteCountForTesting() = 0;
+  const bool ok =
+      reader->parse(doc.data(), doc.data() + doc.size(), &root, &errs);
+  const size_t scanned = Json::newlineScanByteCountForTesting();
+  delete reader;
+
+  JSONTEST_ASSERT(ok);
+  JSONTEST_ASSERT_STRING_EQUAL("", errs);
+  JSONTEST_ASSERT_EQUAL(0, root[0]);
+  // Linear scans ~O(input); the bug scanned ~kComments * kFiller.
+  JSONTEST_ASSERT(scanned < 4 * doc.size());
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, legacyCommentsAfterValueScanLinearly) {
+  // The deprecated Json::Reader has its own copy of the comment logic; unless
+  // the scan start advances past each same-line comment it rescans the whole
+  // prefix for every comment (measured quadratic: 80k comments -> 4.4 s).
+  const int kComments = 1000;
+  std::string doc = "1";
+  for (int i = 0; i < kComments; ++i)
+    doc += "/*c*/";
+
+  Json::Value root;
+  Json::newlineScanByteCountForTesting() = 0;
+  Json::Reader reader;
+  const bool ok = reader.parse(doc, root, true);
+  const size_t scanned = Json::newlineScanByteCountForTesting();
+
+  JSONTEST_ASSERT(ok);
+  JSONTEST_ASSERT(scanned < 4 * doc.size());
+  // Placement is unchanged: the comments follow the value on its line.
+  JSONTEST_ASSERT_STRING_EQUAL("/*c*/",
+                               root.getComment(Json::commentAfterOnSameLine));
+
+  // A newline inside the comment still sends it to the next value's
+  // commentBefore, as before (the Reader ignores trailing content, so the
+  // second value has to live inside an array).
+  Json::Value root2;
+  const std::string withNewline = "[1 /*x\ny*/, 2]";
+  JSONTEST_ASSERT(reader.parse(withNewline, root2, true));
+  JSONTEST_ASSERT_STRING_EQUAL(
+      "", root2[0].getComment(Json::commentAfterOnSameLine));
+  JSONTEST_ASSERT_STRING_EQUAL("/*x\ny*/",
+                               root2[1].getComment(Json::commentBefore));
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseSubnormal) {
+  // Regression test for #1427: subnormal doubles used to fail to parse.
+  Json::CharReaderBuilder b;
+  CharReaderPtr reader(b.newCharReader());
+  Json::String errs;
+
+  const char* const docs[] = {"[3.2114e-312]", "[-1e-320]", "[4.9e-324]"};
+  const double expected[] = {3.2114e-312, -1e-320, 4.9e-324};
+  for (int i = 0; i < 3; ++i) {
+    Json::Value root;
+    const char* doc = docs[i];
+    bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
+    JSONTEST_ASSERT(ok);
+    JSONTEST_ASSERT_STRING_EQUAL("", errs);
+    JSONTEST_ASSERT_EQUAL(expected[i], root[0].asDouble());
+  }
+
+  // A subnormal also round-trips through the writer.
+  {
+    const Json::String doc = Json::writeString(Json::StreamWriterBuilder(),
+                                               Json::Value(3.2114e-312));
+    Json::Value root;
+    bool ok = reader->parse(doc.data(), doc.data() + doc.size(), &root, &errs);
+    JSONTEST_ASSERT(ok);
+    JSONTEST_ASSERT_EQUAL(3.2114e-312, root.asDouble());
+  }
+
+  // Malformed numbers and non-numbers are still rejected.
+  const char* const bad[] = {"[1abc]", "[0e]", "[0e+]"};
+  for (int i = 0; i < 3; ++i) {
+    Json::Value root;
+    const char* doc = bad[i];
+    JSONTEST_ASSERT(
+        !reader->parse(doc, doc + std::strlen(doc), &root, &errs));
+  }
+  delete reader;
+}
+
+#if JSONCPP_CXX_STD_11
+// The ReaderTest fixture owns a unique_ptr, so it only exists under C++11.
+JSONTEST_FIXTURE_LOCAL(ReaderTest, allowDroppedNullPlaceholders) {
+  Json::Features features;
+  features.allowDroppedNullPlaceholders_ = true;
+  setFeatures(features);
+  checkParse("[1,,2]");
+  JSONTEST_ASSERT_EQUAL(3u, root.size());
+  JSONTEST_ASSERT_EQUAL(1, root[0].asInt());
+  JSONTEST_ASSERT(root[1].isNull());
+  JSONTEST_ASSERT_EQUAL(2, root[2].asInt());
+}
+#endif // JSONCPP_CXX_STD_11
+
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, quotedStringHonorsLength) {
+  // valueToQuotedString(value, length) must quote exactly `length` bytes and
+  // not walk off the end of a buffer that is not NUL-terminated there.
+  JSONTEST_ASSERT_STRING_EQUAL("\"hello\"",
+                               Json::valueToQuotedString("hello world", 5));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\"", Json::valueToQuotedString("abc", 0));
+}
+
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharacters) {
+  Json::StreamWriterBuilder b;
+  const bool emitModes[] = {true, false};
+  for (int m = 0; m < 2; ++m) {
+    const bool emitUTF8 = emitModes[m];
+    b.settings_["emitUTF8"] = emitUTF8;
+
+    for (unsigned i = 0; i != 0x100; ++i) {
+      if (!emitUTF8 && i >= 0x80)
+        break; // The algorithm would try to parse UTF-8, so stop here.
+
+      std::string raw(1, static_cast<char>(i));
+      // Control characters come from the shared table; of the printable
+      // bytes only the quote and the backslash need an escape.
+      std::string esc = raw;
+      if (i < 0x20)
+        esc = kControlCharEscapes[i];
+      else if (i == '"')
+        esc = "\\\"";
+      else if (i == '\\')
+        esc = "\\\\";
+
+      Json::Value root;
+      root["test"] = raw;
+      JSONTEST_ASSERT_STRING_EQUAL(
+          std::string("{\n\t\"test\" : \"") + esc + "\"\n}",
+          Json::writeString(b, root))
+          << ", emit=" << emitUTF8 << ", i=" << i;
+    }
+  }
+}
+
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeTabCharacterWindows) {
+  // isprint() is locale-specific; a tab must be escaped whatever the locale.
+  const char* const currentLocaleC = setlocale(LC_ALL, NULL);
+  const std::string currentLocale = currentLocaleC ? currentLocaleC : "";
+  setlocale(LC_ALL, "English_United States.1252");
+
+  Json::Value root;
+  root["test"] = "\tTabTesting\t";
+
+  Json::StreamWriterBuilder b;
+
+  JSONTEST_ASSERT(Json::writeString(b, root) ==
+                  "{\n\t\"test\" : \"\\tTabTesting\\t\"\n}");
+
+  b.settings_["emitUTF8"] = true;
+  JSONTEST_ASSERT(Json::writeString(b, root) ==
+                  "{\n\t\"test\" : \"\\tTabTesting\\t\"\n}");
+
+  b.settings_["emitUTF8"] = false;
+  JSONTEST_ASSERT(Json::writeString(b, root) ==
+                  "{\n\t\"test\" : \"\\tTabTesting\\t\"\n}");
+
+  if (!currentLocale.empty())
+    setlocale(LC_ALL, currentLocale.c_str());
+}
+
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, strayContinuationByteIsReplaced) {
+  // 0x80-0xBF is not a UTF-8 lead byte: emit one U+FFFD for it and keep the
+  // next character (which used to be swallowed as its continuation byte).
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffdA\"",
+                               Json::valueToQuotedString("\x80\x41", 2));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffd\"",
+                               Json::valueToQuotedString("\xbf", 1));
+  // A well-formed 2-byte sequence is still decoded.
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\u00e9\"",
+                               Json::valueToQuotedString("\xC3\xA9", 2));
+}
+
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, precisionIsValidated) {
+  Json::StreamWriterBuilder b;
+  JSONTEST_ASSERT(b.validate(JSONCPP_NULL));
+
+  const Json::UInt good[] = {1, 9, 17};
+  for (int i = 0; i < 3; ++i) {
+    b.settings_["precision"] = good[i];
+    Json::Value invalid;
+    JSONTEST_ASSERT(b.validate(&invalid));
+    JSONTEST_ASSERT(invalid.empty());
+  }
+
+  // printf treats 0 as 1 significant digit: "123456.789" became "1e+05".
+  const Json::Int bad[] = {0, -1, 18, 100};
+  for (int i = 0; i < 4; ++i) {
+    b.settings_["precision"] = bad[i];
+    Json::Value invalid;
+    JSONTEST_ASSERT(!b.validate(&invalid));
+    JSONTEST_ASSERT(invalid.isMember("precision"));
+  }
+  b.settings_["precision"] = "17";
+  JSONTEST_ASSERT(!b.validate(JSONCPP_NULL));
+}
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, removeMemberStringWithEmbeddedNul) {
+  Json::Value obj(Json::objectValue);
+  const std::string key("a\0b", 3);
+  obj[key] = 1;
+  obj["a"] = 2;
+
+  obj.removeMember(key);
+  JSONTEST_ASSERT(!obj.isMember(key));
+  // The c_str() lookup used to stop at the NUL and remove "a" instead.
+  JSONTEST_ASSERT(obj.isMember("a"));
+  JSONTEST_ASSERT_EQUAL(1u, obj.size());
+
+  Json::Value null;
+  null.removeMember(std::string("a\0b", 3));
+  JSONTEST_ASSERT(null.isNull());
+}
+
+// The unit tests exercise CZString directly (Value declares ValueTest a
+// friend in this translation unit). Cases needing move semantics live in the
+// C++11 block below.
+//
+// CZString is a nested class of Value and its members are not exported from
+// the DLL (JSON_DLL is defined for everything linked against jsoncpp_lib), so
+// the direct checks only exist in static-library builds. The fixture itself
+// stays registered everywhere to keep the test count stable per language
+// standard; every run_test*.bat gate links statically and runs the real body.
+#if !defined(JSON_DLL)
+void ValueTest::runCZStringTests() {
+  // 1. Copy Constructor (Index)
+  Json::Value::CZString idx1(123);
+  Json::Value::CZString idx2(idx1);
+  JSONTEST_ASSERT_EQUAL(123u, idx2.index());
+
+  // 4. Copy Constructor (String)
+  Json::Value::CZString str1("param", 5,
+                             Json::Value::CZString::duplicateOnCopy);
+  Json::Value::CZString str2((str1)); // copy makes it duplicate (owning)
+  JSONTEST_ASSERT_STRING_EQUAL(str2.data(), "param");
+
+  // 7. Copy Assignment (String), upstream #1706. Copy-assign one owning
+  // string over another: the source must stay valid (deep copy) and the
+  // destination's old buffer must be released exactly once. A shallow copy
+  // aliased the buffer and double-freed it at scope exit.
+  Json::Value::CZString str6("alpha", 5,
+                             Json::Value::CZString::duplicateOnCopy);
+  Json::Value::CZString str7((str6)); // owning "alpha"
+  Json::Value::CZString str8("beta", 4,
+                             Json::Value::CZString::duplicateOnCopy);
+  Json::Value::CZString str9((str8)); // owning "beta"
+  str9 = str7;
+  JSONTEST_ASSERT_STRING_EQUAL(str9.data(), "alpha");
+  JSONTEST_ASSERT_STRING_EQUAL(str7.data(), "alpha");
+  JSONTEST_ASSERT(str9.data() != str7.data());
+  JSONTEST_ASSERT_STRING_EQUAL("alpha", str6.data());
+  str9 = str9; // self-assignment
+  JSONTEST_ASSERT_STRING_EQUAL("alpha", str9.data());
+
+  // Copy assignment of an index key.
+  Json::Value::CZString idx5(456);
+  idx5 = idx2;
+  JSONTEST_ASSERT_EQUAL(123u, idx5.index());
+#if JSONCPP_CXX_STD_11
+  // 2/3/5/6. Move constructor and move assignment, index and owning string.
+  Json::Value::CZString idx3(std::move(idx1));
+  JSONTEST_ASSERT_EQUAL(123u, idx3.index());
+  Json::Value::CZString idx4(456);
+  idx4 = std::move(idx3);
+  JSONTEST_ASSERT_EQUAL(123u, idx4.index());
+  // The move source no longer owns anything: nothing is freed twice.
+  JSONTEST_ASSERT(idx3.data() == JSONCPP_NULL);
+
+  Json::Value::CZString str3(std::move(str2));
+  JSONTEST_ASSERT_STRING_EQUAL("param", str3.data());
+  Json::Value::CZString str4("other", 5,
+                             Json::Value::CZString::duplicateOnCopy);
+  Json::Value::CZString str5((str4)); // owning "other"
+  // Move-assign owning "param" over owning "other": the old buffer is
+  // released once and the new one adopted.
+  str5 = std::move(str3);
+  JSONTEST_ASSERT_STRING_EQUAL("param", str5.data());
+#endif
+}
+#else
+void ValueTest::runCZStringTests() {}
+#endif // !defined(JSON_DLL)
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, CZStringCoverage) { runCZStringTests(); }
+
+#if JSONCPP_CXX_STD_11
+JSONTEST_FIXTURE_LOCAL(ValueTest, copyMoveArray) {
+  Json::Value array;
+  array.append("item1");
+  array.append("item2");
+
+  // Copy constructor (covers CZString(const CZString&) with index)
+  Json::Value copy(array);
+  JSONTEST_ASSERT_EQUAL(2u, copy.size());
+  JSONTEST_ASSERT_EQUAL(Json::Value("item1"), copy[0]);
+  JSONTEST_ASSERT_EQUAL(Json::Value("item2"), copy[1]);
+
+  // Move constructor (covers CZString(CZString&&) with index)
+  Json::Value moved(std::move(copy));
+  JSONTEST_ASSERT_EQUAL(2u, moved.size());
+  JSONTEST_ASSERT_EQUAL(Json::Value("item1"), moved[0]);
+  JSONTEST_ASSERT_EQUAL(Json::Value("item2"), moved[1]);
+}
+#endif
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, copyPayloadKeepsCommentsAndOffsets) {
+  // copyPayload() builds the copy before releasing the target, so a failing
+  // allocation leaves it intact. The allocation failure itself cannot be
+  // provoked here; the observable contract is pinned instead.
+  Json::Value target(Json::objectValue);
+  target["old"] = "x";
+  target.setComment("// keep", Json::commentAfter);
+  target.setOffsetStart(7);
+
+  Json::Value source;
+  source.append(1);
+  source.append("two");
+
+  target.copyPayload(source);
+  JSONTEST_ASSERT(target.isArray());
+  JSONTEST_ASSERT_EQUAL(2u, target.size());
+  JSONTEST_ASSERT_EQUAL(Json::Value("two"), target[1]);
+  JSONTEST_ASSERT(target.hasComment(Json::commentAfter));
+  JSONTEST_ASSERT_EQUAL(7, target.getOffsetStart());
+}
+
+#if JSONCPP_CXX_STD_11
+JSONTEST_FIXTURE_LOCAL(IteratorTest, members) {
+  Json::Value j;
+  j["k1"] = "a";
+  j["k2"] = "b";
+
+  std::vector<std::string> keys;
+  std::vector<std::string> values;
+
+  for (const auto& member : j.members()) {
+    keys.push_back(member.name);
+    values.push_back(member.value.asString());
+  }
+  JSONTEST_ASSERT((keys == std::vector<std::string>{"k1", "k2"}));
+  JSONTEST_ASSERT((values == std::vector<std::string>{"a", "b"}));
+
+  // Modification through the value reference
+  for (const auto& member : j.members()) {
+    member.value = "c";
+  }
+  JSONTEST_ASSERT(j["k1"].asString() == "c");
+
+  // Const members
+  const Json::Value& cj = j;
+  keys.clear();
+  values.clear();
+  for (const auto& member : cj.members()) {
+    keys.push_back(member.name);
+    values.push_back(member.value.asString());
+  }
+  JSONTEST_ASSERT((keys == std::vector<std::string>{"k1", "k2"}));
+  JSONTEST_ASSERT((values == std::vector<std::string>{"c", "c"}));
+}
+#endif
+
+// No VersionNumbersMatch test: this fork keeps the upstream 00.11.0 tag, whose
+// JSONCPP_VERSION_MAJOR is 00 and does not print back as "00.11.0".
+class VersionTest : public JsonTest::TestCase {};
+
+JSONTEST_FIXTURE_LOCAL(VersionTest, RuntimeVersionString) {
+  JSONTEST_ASSERT_EQUAL(std::string(JSONCPP_VERSION_STRING),
+                        std::string(Json::version()));
+}
+
+struct ParseWithStructuredErrorsTest : JsonTest::TestCase {
+  void testErrors(const std::string& doc, bool success,
+                  const std::vector<Json::CharReader::StructuredError>&
+                      expectedErrors) {
+    Json::CharReaderBuilder b;
+    CharReaderPtr reader(b.newCharReader());
+    Json::Value root;
+    JSONTEST_ASSERT_EQUAL(
+        success,
+        reader->parse(doc.data(), doc.data() + doc.length(), &root,
+                      JSONCPP_NULL));
+    std::vector<Json::CharReader::StructuredError> actualErrors =
+        reader->getStructuredErrors();
+    delete reader;
+    JSONTEST_ASSERT_EQUAL(expectedErrors.size(), actualErrors.size());
+    for (std::size_t i = 0; i < actualErrors.size() && i < expectedErrors.size();
+         i++) {
+      const Json::CharReader::StructuredError& a = actualErrors[i];
+      const Json::CharReader::StructuredError& e = expectedErrors[i];
+      JSONTEST_ASSERT_EQUAL(e.offset_start, a.offset_start);
+      JSONTEST_ASSERT_EQUAL(e.offset_limit, a.offset_limit);
+      JSONTEST_ASSERT_STRING_EQUAL(e.message, a.message);
+    }
+  }
+};
+
+JSONTEST_FIXTURE_LOCAL(ParseWithStructuredErrorsTest, success) {
+  testErrors("{}", true, std::vector<Json::CharReader::StructuredError>());
+}
+
+JSONTEST_FIXTURE_LOCAL(ParseWithStructuredErrorsTest, singleError) {
+  std::vector<Json::CharReader::StructuredError> expected;
+  Json::CharReader::StructuredError e;
+  e.offset_start = 2;
+  e.offset_limit = 3;
+  e.message = "Missing '}' or object member name";
+  expected.push_back(e);
+  testErrors("{ 1 : 2 }", false, expected);
+}
+
+// The fuzz entry point must really vary the reader settings: nine keys once
+// carried a trailing underscore and were silently ignored (upstream #1730).
+// validate() inside the harness now aborts on a misspelled key, and a tiny
+// stackLimit makes the depth-limit path reachable.
+JSONTEST_FIXTURE_LOCAL(FuzzTest, allSettingsAndSmallStackLimit) {
+  // Settings header: bits 0..11 set, stackLimit = 0x0F; payload nests deeper.
+  const unsigned char allOn[] = {0xFF, 0xFF, 0x0F, 0x00,
+                                 '[', '[', '[', '[', '[', '[', '[', '[', '[',
+                                 '[', '[', '[', '[', '[', '[', '[', '1',
+                                 ']', ']', ']', ']', ']', ']', ']', ']',
+                                 ']', ']', ']', ']', ']', ']', ']'};
+  JSONTEST_ASSERT_EQUAL(
+      0, LLVMFuzzerTestOneInput(allOn, sizeof(allOn) / sizeof(allOn[0])));
+
+  // No settings header at all: the input is shorter than the header.
+  const unsigned char tiny[] = {'{', '}'};
+  JSONTEST_ASSERT_EQUAL(0, LLVMFuzzerTestOneInput(tiny, 2));
+
+  // Single quotes enabled (bit 5) with a double quote inside the string.
+  const unsigned char singleQuotes[] = {0x20, 0x00, 0x00, 0x00,
+                                        '{', '\'', 'a', '"', 'b', '\'', ':',
+                                        '\'', 'c', '\'', '}'};
+  JSONTEST_ASSERT_EQUAL(
+      0, LLVMFuzzerTestOneInput(singleQuotes, sizeof(singleQuotes)));
+}
+
+// ---------------------------------------------------------------------------
+// Regression tests for the local fixes made after the 2026-12-05 security
+// review. Each one failed before its fix.
+// ---------------------------------------------------------------------------
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, singleQuotedStringKeepsDoubleQuote) {
+  // A '"' is an ordinary character inside '...'. It used to terminate the
+  // string, so both the key and the value below were silently truncated.
+  Json::CharReaderBuilder b;
+  b.settings_["allowSingleQuotes"] = true;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+  const char doc[] =
+      "{'a\"b': 'c\"d', 'x': 'y', 'k\"': 'v\\\"w', 'e': 'f\\\\g'}";
+  const bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
+  delete reader;
+  JSONTEST_ASSERT(ok);
+  JSONTEST_ASSERT_STRING_EQUAL("", errs);
+  JSONTEST_ASSERT_EQUAL(4u, root.size());
+  JSONTEST_ASSERT_STRING_EQUAL("c\"d", root["a\"b"].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("v\"w", root["k\""].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("f\\g", root["e"].asString());
+  JSONTEST_ASSERT(!root.isMember("a"));
+  JSONTEST_ASSERT(!root.isMember("k"));
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, embeddedNulIsNotEndOfStream) {
+  // getNextChar() yields 0 both at the end and for a NUL byte. A NUL inside
+  // the buffer used to end the document, hiding everything after it from
+  // failIfExtra (review-report II.5).
+  Json::CharReaderBuilder b;
+  b.settings_["failIfExtra"] = true;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+
+  const char trailing[] = "{\"a\":1}\0garbage";
+  JSONTEST_ASSERT(!reader->parse(trailing, trailing + sizeof(trailing) - 1,
+                                 &root, &errs));
+  JSONTEST_ASSERT_STRING_EQUAL(
+      "* Line 1, Column 8\n  Extra non-whitespace after JSON value.\n", errs);
+
+  const char trailingNul[] = "{\"a\":1}\0";
+  JSONTEST_ASSERT(!reader->parse(trailingNul,
+                                 trailingNul + sizeof(trailingNul) - 1, &root,
+                                 &errs));
+
+  // Anywhere inside the document it is a plain syntax error, whatever the
+  // settings.
+  const char inside[] = "{\"a\":1\0, \"b\":2}";
+  b.settings_["failIfExtra"] = false;
+  CharReaderPtr lenient(b.newCharReader());
+  JSONTEST_ASSERT(
+      !lenient->parse(inside, inside + sizeof(inside) - 1, &root, &errs));
+  JSONTEST_ASSERT_STRING_EQUAL(
+      "* Line 1, Column 7\n  Missing ',' or '}' in object declaration\n",
+      errs);
+  delete reader;
+  delete lenient;
+
+  // The deprecated Reader shares the tokenizer and the fix. It has no
+  // failIfExtra and ignores trailing content, so the NUL sits inside.
+  const char legacyDoc[] = "{\"a\":1\0, \"b\":2}";
+  Json::Reader legacy;
+  Json::Value legacyRoot;
+  JSONTEST_ASSERT(!legacy.parse(legacyDoc, legacyDoc + sizeof(legacyDoc) - 1,
+                                legacyRoot, false));
+  JSONTEST_ASSERT(!legacy.getFormattedErrorMessages().empty());
+}
+
+JSONTEST_FIXTURE_LOCAL(CharReaderTest, trailingSlashStarSlashIsUnterminated) {
+  // "/*/" is "/*" followed by nothing: the final '/' may not close a comment
+  // that has no body (review-report L1).
+  Json::CharReaderBuilder b;
+  b.settings_["failIfExtra"] = true;
+  CharReaderPtr reader(b.newCharReader());
+  Json::Value root;
+  Json::String errs;
+
+  const char* const bad[] = {"1 /*/", "/*/", "[1 /*/]", "{\"a\":1 /*/}"};
+  for (int i = 0; i < 4; ++i) {
+    const char* doc = bad[i];
+    errs.clear();
+    JSONTEST_ASSERT(!reader->parse(doc, doc + std::strlen(doc), &root, &errs));
+    JSONTEST_ASSERT(!errs.empty());
+  }
+  // A real comment body is still accepted.
+  const char* const good[] = {"1 /**/", "1 /*x*/", "1 /*x**/", "[1 /*x*/]"};
+  for (int i = 0; i < 4; ++i) {
+    const char* doc = good[i];
+    JSONTEST_ASSERT(reader->parse(doc, doc + std::strlen(doc), &root, &errs));
+    JSONTEST_ASSERT_STRING_EQUAL("", errs);
+  }
+  delete reader;
+
+  // The deprecated Reader ignores trailing content, so the comment sits
+  // inside the array.
+  Json::Reader legacy;
+  Json::Value legacyRoot;
+  JSONTEST_ASSERT(!legacy.parse(std::string("[1 /*/]"), legacyRoot, false));
+  JSONTEST_ASSERT(legacy.parse(std::string("[1 /**/]"), legacyRoot, false));
+}
+
+// No "comment between key and colon" test: upstream deliberately reports
+// "Missing ':'" there (CharReaderTest/parseComment, upstream #1502) and this
+// fork keeps that behaviour.
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, pathIndexOverflowIsOutOfRange) {
+  // "4294967296" used to wrap around to 0 and address the first element.
+  Json::Value root(Json::arrayValue);
+  root.append("zero");
+  root.append("one");
+  JSONTEST_ASSERT_STRING_EQUAL("one",
+                               Json::Path("[1]").resolve(root).asString());
+  JSONTEST_ASSERT(Json::Path("[4294967296]").resolve(root).isNull());
+  JSONTEST_ASSERT(Json::Path("[4294967297]").resolve(root).isNull());
+  JSONTEST_ASSERT_STRING_EQUAL(
+      "dflt",
+      Json::Path("[99999999999]").resolve(root, Json::Value("dflt")).asString());
+  // Building such a path must fail instead of materializing 2^32 nulls.
+  bool threw = false;
+  try {
+    Json::Path("[4294967296]").make(root);
+  } catch (const Json::LogicError&) {
+    threw = true;
+  }
+  JSONTEST_ASSERT(threw);
+  JSONTEST_ASSERT_EQUAL(2u, root.size());
 }
 
 int main(int argc, const char* argv[]) {

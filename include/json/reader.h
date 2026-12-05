@@ -271,6 +271,13 @@ public:
    *                      document.
    * \return \c true if the document was successfully parsed, \c false if an
    * error occurred.
+   * \throw Json::RuntimeError if the nesting depth exceeds `stackLimit`
+   * (default 256) and `JSON_USE_EXCEPTION` is on, which it is by default.
+   * Untrusted input can trigger this with a few hundred bytes of `[[[[...`,
+   * so wrap the call in try/catch (or build with `JSON_USE_EXCEPTION=0`,
+   * where it is reported through \c errs like any other error). It may also
+   * throw `Json::LogicError` / `std::bad_alloc` for invalid settings and
+   * out-of-memory conditions.
    */
   virtual bool parse(char const* beginDoc, char const* endDoc, Value* root,
                      String* errs) = 0;
@@ -331,6 +338,11 @@ public:
    *     exception.
    *   - This is a security issue (seg-faults caused by deeply nested JSON), so
    *     the default is low.
+   *   - The limit only counts nesting levels; it knows nothing about the
+   *     calling thread's stack. Each level costs a few hundred bytes of stack
+   *     (more in debug builds), so the default 256 needs roughly 100 KB.
+   *     Raising the limit, or parsing on a thread with a small stack, can turn
+   *     the exception into a real stack overflow.
    * - `"failIfExtra": false or true`
    *   - If true, `parse()` returns false when extra non-whitespace trails the
    *     JSON value in the input string.
@@ -344,7 +356,7 @@ public:
    *   - If true, if the input starts with the Unicode byte order mark (BOM),
    *     it is skipped.
    *
-   * You can examine 'settings_` yourself to see the defaults. You can also
+   * You can examine `settings_` yourself to see the defaults. You can also
    * write and read them just like any JSON Value.
    * \sa setDefaults()
    */

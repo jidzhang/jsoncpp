@@ -281,8 +281,11 @@ void Value::CZString::swap(CZString& other) {
 }
 
 Value::CZString& Value::CZString::operator=(const CZString& other) {
-  cstr_ = other.cstr_;
-  u_.index_ = other.u_.index_;
+  // Copy-and-swap: a duplicate-policy buffer is deep-copied and the old one
+  // released exactly once. A shallow copy would alias other.cstr_ and
+  // double-free it at scope exit (upstream #1706).
+  CZString temp(other);
+  swap(temp);
   return *this;
 }
 #if JSONCPP_CXX_STD_11
@@ -450,8 +453,10 @@ void Value::swapPayload(Value& other) JSONCPP_NOEXCEPT {
 }
 
 void Value::copyPayload(const Value& other) {
-  releasePayload();
-  dupPayload(other);
+  // Build the copy first so a failing allocation leaves *this untouched
+  // (release-then-dup left value_ dangling and double-freed at destruction).
+  Value copy(other);
+  copy.swapPayload(*this);
 }
 
 void Value::swap(Value& other) JSONCPP_NOEXCEPT {
@@ -1354,7 +1359,15 @@ void Value::removeMember(const char* key) {
   CZString actualKey(key, unsigned(strlen(key)), CZString::noDuplication);
   value_.map_->erase(actualKey);
 }
-void Value::removeMember(const String& key) { removeMember(key.c_str()); }
+void Value::removeMember(const String& key) {
+  JSON_ASSERT_MESSAGE(type() == nullValue || type() == objectValue,
+                      "in Json::Value::removeMember(): requires objectValue");
+  if (type() == nullValue)
+    return;
+  // Length-bounded: a c_str() lookup would stop at an embedded NUL and
+  // truncate the key (upstream #1721).
+  removeMember(key.data(), key.data() + key.length(), JSONCPP_NULL);
+}
 
 bool Value::removeIndex(ArrayIndex index, Value* removed) {
   if (type() != arrayValue) {
@@ -1659,6 +1672,11 @@ PathArgument::PathArgument(String key)
 // class Path
 // //////////////////////////////////////////////////////////////////
 
+// Index that Path::makePath() saturates to when a numeric path element does
+// not fit in ArrayIndex; Path::make() refuses it. A literal "[4294967295]"
+// lands on the same value, which no real array can reach.
+const ArrayIndex kPathIndexOverflow = ArrayIndex(-1);
+
 Path::Path(const String& path, const PathArgument& a1, const PathArgument& a2,
            const PathArgument& a3, const PathArgument& a4,
            const PathArgument& a5) {
@@ -1683,8 +1701,17 @@ void Path::makePath(const String& path, const InArgs& in) {
         addPathInArg(path, in, itInArg, PathArgument::kindIndex);
       else {
         ArrayIndex index = 0;
-        for (; current != end && *current >= '0' && *current <= '9'; ++current)
-          index = index * 10 + ArrayIndex(*current - '0');
+        for (; current != end && *current >= '0' && *current <= '9'; ++current) {
+          ArrayIndex const digit = ArrayIndex(*current - '0');
+          // A wrap-around would silently address another element ("[4294967296]"
+          // used to resolve to element 0). Saturate instead, so the path
+          // fails to resolve like any other out-of-range index; once
+          // saturated the test stays true for every further digit.
+          if (index > (kPathIndexOverflow - digit) / 10u)
+            index = kPathIndexOverflow;
+          else
+            index = index * 10u + digit;
+        }
         args_.push_back(index);
       }
       if (current == end || *++current != ']')
@@ -1772,6 +1799,11 @@ Value& Path::make(Value& root) const {
        ++itArg) {
     const PathArgument& arg = *itArg;
     if (arg.kind_ == PathArgument::kindIndex) {
+      // makePath() saturates an index that overflows ArrayIndex to
+      // kPathIndexOverflow. Resolving such a path yields null; building it
+      // must not materialize 2^32 null elements.
+      if (arg.index_ == kPathIndexOverflow)
+        throwLogicError("Path::make: array index out of range");
       if (!node->isArray()) {
         // Error: node is not an array at position ...
         // Throw instead of falling through to operator[](ArrayIndex), whose

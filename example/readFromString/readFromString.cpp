@@ -1,6 +1,7 @@
 #include "json/json.h"
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 /**
  * \brief Parse a raw string into Value object using the CharReaderBuilder
  * class, or the legacy Reader class.
@@ -22,13 +23,23 @@ int main() {
     reader.parse(rawJson, root);
   } else {
     Json::CharReaderBuilder builder;
-    Json::CharReader* reader(builder.newCharReader());
-    if (!reader->parse(rawJson.c_str(), rawJson.c_str() + rawJsonLength, &root,
-                       &err)) {
+    // parse() reports ordinary syntax errors through its return value and
+    // `err`, but it throws Json::RuntimeError when the input nests deeper than
+    // `stackLimit` (default 256). Untrusted input must not be able to
+    // terminate the process, so catch here.
+    bool ok = false;
+    try {
+      std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+      ok = reader->parse(rawJson.c_str(), rawJson.c_str() + rawJsonLength,
+                         &root, &err);
+    } catch (const std::exception& e) {
+      std::cout << "error: " << e.what() << std::endl;
+      return EXIT_FAILURE;
+    }
+    if (!ok) {
       std::cout << "error" << std::endl;
       return EXIT_FAILURE;
     }
-    delete reader;
   }
   const std::string name = root["Name"].asString();
   const int age = root["Age"].asInt();

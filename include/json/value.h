@@ -221,6 +221,13 @@ class JSON_API Value {
   friend class ValueIteratorBase;
   friend class Reader;
   friend class OurReader;
+// The unit tests (src/test_lib_json) exercise CZString directly. MSVC rejects
+// a friend declaration naming a global type it has not seen, so this is only
+// emitted for the test translation unit, which defines the macro and declares
+// struct ValueTest before including this header.
+#if defined(JSONCPP_UNIT_TEST_FRIEND_VALUE_TEST)
+  friend struct ::ValueTest;
+#endif
 
 public:
   typedef std::vector<String> Members;
@@ -633,6 +640,7 @@ public:
   /// Return the member named key if it exist, defaultValue otherwise.
   /// \note deep copy
   /// \param key may contain embedded nulls.
+  /// \param defaultValue returned if there is no member named key.
   Value get(const String& key, const Value& defaultValue) const;
   /// Most general and efficient version of isMember()const, get()const,
   /// and operator[]const
@@ -690,6 +698,7 @@ public:
    *
    *  Update 'removed' iff removed.
    *  \param key may contain embedded nulls.
+   *  \param removed if non-null, receives the removed value.
    *  \return true iff removed (no exceptions)
    */
 #if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW

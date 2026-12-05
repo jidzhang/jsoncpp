@@ -64,8 +64,13 @@ set PATH=%GXXDIR%;%PATH%
 echo.
 echo ===== %LABEL% =====
 "%GXX%" --version | findstr /n "^" | findstr "^1:"
-for %%S in (%STDS%) do call :cell %LABEL% "%GXX%" %%S
-endlocal & exit /b 0
+set ROWFAIL=0
+for %%S in (%STDS%) do (
+  call :cell %LABEL% "%GXX%" %%S
+  if errorlevel 1 set "ROWFAIL=1"
+)
+REM %ROWFAIL% is expanded on this line, i.e. before endlocal takes effect.
+endlocal & exit /b %ROWFAIL%
 
 REM ---- one matrix cell: (compiler, standard) -------------------------------
 :cell

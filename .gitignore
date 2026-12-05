@@ -63,3 +63,6 @@ compile_commands.json
 /build-log.txt
 /build-log-incr.txt
 /build.log
+
+# ZCode session workspace (plans, scratch)
+/.zcode/

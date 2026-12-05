@@ -65,8 +65,9 @@ static Json::String readInputTestFile(const char* path) {
   char* buffer = new char[usize + 1];
   buffer[usize] = 0;
   Json::String text;
+  // Length-bounded: assigning from the pointer would stop at a NUL byte.
   if (fread(buffer, 1, usize, file) == usize)
-    text = buffer;
+    text = Json::String(buffer, usize);
   fclose(file);
   delete[] buffer;
   return text;
@@ -142,7 +143,7 @@ static int parseAndSaveValueTree(const Json::String& input,
         features.allowDroppedNullPlaceholders_;
     builder.settings_["allowNumericKeys"] = features.allowNumericKeys_;
 
-    Json::CharReader* reader(builder.newCharReader());
+    std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
     Json::String errors;
     const bool parsingSuccessful =
         reader->parse(input.data(), input.data() + input.size(), root, &errors);
@@ -152,7 +153,6 @@ static int parseAndSaveValueTree(const Json::String& input,
                 << errors << std::endl;
       return 1;
     }
-    delete reader;
     // We may instead check the legacy implementation (to ensure it doesn't
     // randomly get broken).
   } else {
@@ -244,17 +244,21 @@ static int parseCommandLine(int argc, const char* argv[], Options* opts) {
     return printUsage(argv);
   }
   int index = 1;
-  if (Json::String(argv[index]) == "--json-checker") {
+  // Every option check is bounds-tested: argv[argc] is NULL, and reading it
+  // used to crash on "jsontestrunner --json-checker" (no input file).
+  if (index < argc && Json::String(argv[index]) == "--json-checker") {
     opts->features = Json::Features::strictMode();
     opts->parseOnly = true;
     ++index;
   }
-  if (Json::String(argv[index]) == "--json-config") {
+  if (index < argc && Json::String(argv[index]) == "--json-config") {
     printConfig();
     return 3;
   }
-  if (Json::String(argv[index]) == "--json-writer") {
+  if (index < argc && Json::String(argv[index]) == "--json-writer") {
     ++index;
+    if (index >= argc)
+      return printUsage(argv);
     Json::String const writerName(argv[index++]);
     if (writerName == "StyledWriter") {
       opts->write = &useStyledWriter;

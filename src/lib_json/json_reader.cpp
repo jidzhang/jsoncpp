@@ -78,11 +78,26 @@ Features Features::strictMode() {
 // Implementation of class Reader
 // ////////////////////////////////
 
+// Counts the bytes every containsNewLine() call walks, so a test can assert
+// that comment handling stays linear without wall-clock timing
+// (CharReaderTest/parseCommentsAfterValueScansLinearly). A plain static rather
+// than upstream's thread_local: MinGW gcc 4.7/4.8 need emutls for that, and the
+// hook is only ever touched by the single-threaded unit tests. Exported so the
+// test executable can reach it in a DLL build. Not part of the supported
+// public API.
+JSON_API size_t& newlineScanByteCountForTesting();
+
 bool Reader::containsNewLine(Reader::Location begin, Reader::Location end) {
+  newlineScanByteCountForTesting() += static_cast<size_t>(end - begin);
   for (; begin < end; ++begin)
     if (*begin == '\n' || *begin == '\r')
       return true;
   return false;
+}
+
+size_t& newlineScanByteCountForTesting() {
+  static size_t count = 0;
+  return count;
 }
 
 /** True if [begin, end) contains no byte that the string decoder must
@@ -333,7 +348,16 @@ bool Reader::readToken(Token& token) {
     token.type_ = tokenMemberSeparator;
     break;
   case 0:
-    token.type_ = tokenEndOfStream;
+    // getNextChar() returns 0 both at the end of the document and for an
+    // embedded NUL byte. Only the former is end-of-stream; a NUL inside the
+    // buffer is a syntax error, otherwise it hides everything after it from
+    // failIfExtra (review-report II.5). token.start_ still holds the position
+    // from before that byte was consumed, so it tells the two cases apart.
+    {
+      bool const atEnd = (token.start_ == end_);
+      token.type_ = atEnd ? tokenEndOfStream : tokenError;
+      ok = atEnd;
+    }
     break;
   default:
     ok = false;
@@ -383,8 +407,16 @@ bool Reader::readComment() {
   if (collectComments_) {
     CommentPlacement placement = commentBefore;
     if (lastValueEnd_ && !containsNewLine(lastValueEnd_, commentBegin)) {
-      if (c != '*' || !containsNewLine(commentBegin, current_))
+      if (c != '*' || !containsNewLine(commentBegin, current_)) {
         placement = commentAfterOnSameLine;
+        // No newline between the last value and this comment, and none inside
+        // it: the next comment can start its own scan here instead of
+        // rescanning the same ever-growing prefix (quadratic time on input
+        // with many same-line comments; OurReader tracks the same fact in
+        // lastValueHasAComment_). lastValueEnd_ is only read by this
+        // function.
+        lastValueEnd_ = commentBegin;
+      }
     }
 
     addComment(commentBegin, current_, placement);
@@ -423,13 +455,15 @@ void Reader::addComment(Location begin, Location end,
   }
 }
 
+// A comment ends at the first "*/" whose '/' lies inside the document, so a
+// trailing "/*/" is an unterminated comment rather than "/*" + "/".
 bool Reader::readCStyleComment() {
-  while ((current_ + 1) < end_) {
+  while (current_ != end_) {
     Char c = getNextChar();
-    if (c == '*' && *current_ == '/')
+    if (c == '*' && current_ != end_ && *current_ == '/')
       break;
   }
-  return getNextChar() == '/';
+  return current_ != end_ && getNextChar() == '/';
 }
 
 bool Reader::readCppStyleComment() {
@@ -904,14 +938,17 @@ bool Reader::decodeString(Token& token) {
   return true;
 }
 
+// The opening quote of the token terminates the string; a single-quoted
+// string may legally contain '"'.
 bool Reader::decodeString(Token& token, String& decoded) {
+  Char const quote = *token.start_;
   decoded.reserve(static_cast<size_t>(token.end_ - token.start_ - 2));
   Location current = token.start_ + 1; // skip '"'
   Location end = token.end_ - 1;       // do not include '"'
   Location chunkStart = current;
   while (current != end) {
     Char c = *current++;
-    if (c == '"') {
+    if (c == quote) {
       if (current - 1 > chunkStart)
         decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
       return true;
@@ -1309,6 +1346,7 @@ private:
 
 bool OurReader::containsNewLine(OurReader::Location begin,
                                 OurReader::Location end) {
+  newlineScanByteCountForTesting() += static_cast<size_t>(end - begin);
   for (; begin < end; ++begin)
     if (*begin == '\n' || *begin == '\r')
       return true;
@@ -1579,7 +1617,16 @@ bool OurReader::readToken(Token& token) {
     token.type_ = tokenMemberSeparator;
     break;
   case 0:
-    token.type_ = tokenEndOfStream;
+    // getNextChar() returns 0 both at the end of the document and for an
+    // embedded NUL byte. Only the former is end-of-stream; a NUL inside the
+    // buffer is a syntax error, otherwise it hides everything after it from
+    // failIfExtra (review-report II.5). token.start_ still holds the position
+    // from before that byte was consumed, so it tells the two cases apart.
+    {
+      bool const atEnd = (token.start_ == end_);
+      token.type_ = atEnd ? tokenEndOfStream : tokenError;
+      ok = atEnd;
+    }
     break;
   default:
     ok = false;
@@ -1714,18 +1761,20 @@ void OurReader::addComment(Location begin, Location end,
   }
 }
 
+// A comment ends at the first "*/" whose '/' lies inside the document, so a
+// trailing "/*/" is an unterminated comment rather than "/*" + "/".
 bool OurReader::readCStyleComment(bool* containsNewLineResult) {
   *containsNewLineResult = false;
 
-  while ((current_ + 1) < end_) {
+  while (current_ != end_) {
     Char c = getNextChar();
-    if (c == '*' && *current_ == '/')
+    if (c == '*' && current_ != end_ && *current_ == '/')
       break;
     if (c == '\n')
       *containsNewLineResult = true;
   }
 
-  return getNextChar() == '/';
+  return current_ != end_ && getNextChar() == '/';
 }
 
 bool OurReader::readCppStyleComment() {
@@ -1810,7 +1859,9 @@ bool OurReader::readStringSingleQuote(Token& token) {
       hasEscape = true;
       if (p != end)
         ++p;
-    } else if (c == '"' || static_cast<unsigned char>(c) < 0x20) {
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      // Only an escape or a control character needs decoding; a '"' is an
+      // ordinary character inside a single-quoted string.
       hasEscape = true;
     }
   }
@@ -2080,14 +2131,17 @@ bool OurReader::decodeString(Token& token) {
   return true;
 }
 
+// The opening quote of the token terminates the string; a single-quoted
+// string may legally contain '"'.
 bool OurReader::decodeString(Token& token, String& decoded) {
+  Char const quote = *token.start_;
   decoded.reserve(static_cast<size_t>(token.end_ - token.start_ - 2));
   Location current = token.start_ + 1; // skip '"'
   Location end = token.end_ - 1;       // do not include '"'
   Location chunkStart = current;
   while (current != end) {
     Char c = *current++;
-    if (c == '"') {
+    if (c == quote) {
       if (current - 1 > chunkStart)
         decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
       return true;

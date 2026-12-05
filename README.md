@@ -4,105 +4,189 @@
 numbers, strings, ordered sequences of values, and collections of name/value
 pairs.
 
-[json-org]: http://json.org/
+[json-org]: https://www.json.org/
 
-JsonCpp is a C++ library that allows manipulating JSON values, including
-serialization and deserialization to and from strings. It can also preserve
-existing comment in unserialization/serialization steps, making it a convenient
-format to store user input files.
+JsonCpp is a C++ library for parsing, manipulating, and serializing JSON values,
+including optional preservation of comments during round-tripping.
 
-## Release notes
-The 00.11.z branch is a new version, its major version number `00` is to shows that it is
-different from branch 0.y.z and 1.y.z. The main purpose of this branch is to give users a
-third choice, that is, users can only have a copy of the code, but can build in different environments,
-so it can be used with old or newer compilers.
-The benefit is that users can used some new features in this new branch that introduced in 1.y.z,
-but can hardly applied into 0.y.z.
+## About this fork
 
-## Documentation
+This repository (`git@github.com:jidzhang/jsoncpp.git`) is a maintained fork of
+[open-source-parsers/jsoncpp](https://github.com/open-source-parsers/jsoncpp),
+branched from upstream tag `00.11.0` (the last single-source C++03 + C++11
+baseline; upstream `master` dropped C++03 in 2025).
 
-[JsonCpp documentation][JsonCpp-documentation] is generated using [Doxygen][].
+Key differences from upstream:
 
-[JsonCpp-documentation]: http://open-source-parsers.github.io/jsoncpp-docs/doxygen/index.html
-[Doxygen]: http://www.doxygen.org
-
-
-## A note on backward-compatibility
-
-* `1.y.z` is built with C++11.
-* `0.y.z` can be used with older compilers.
-* `00.11.z` can be used with older compilers , with new features from `1.y.z`
-* Major versions maintain binary-compatibility.
-
+- **Single source from C++03 to C++20**: verified continuously on VS2005
+  (x86/x64, C++03), VS2019/VS2022 (C++14/17/20, `/MT` & `/MD`, `/GR-`,
+  `JSON_USE_EXCEPTION=0`), and GCC 4.7.1 / 4.8.1 / 12.2.0 (C++98/11/17,
+  x64/i686).
+- **Upstream `master` API & CMake parity**: backports upstream security/correctness
+  fixes and modern public APIs (`Value::find*`, `front()`/`back()`, `members()`,
+  header-only C++17 `std::string_view` overloads, `Json::version()`,
+  `CharReaderBuilder::ecma404Mode()`, `CharReader::getStructuredErrors()`,
+  `valueToQuotedString(ptr, len)`, `JSONCPP_USE_SECURE_MEMORY`), plus upstream
+  `master`'s CMake targets and package config.
+- **Additional RFC 8259 fixes**: rejects non-standard numbers (`-`, `+5`, `-.5`,
+  `1.`, `1e+`) and malformed UTF-16 surrogate pairs, fixes `asInt64`/`asUInt64`
+  boundary checks and `Path::make` type-mismatch safety. See
+  [UPSTREAM-BACKPORTS.md](UPSTREAM-BACKPORTS.md) and
+  [review-report.md](review-report.md).
+- **Optimized parse & write hot paths**: 1.9x-2.9x faster than upstream
+  `master` (up to 4.4x on serialization and ~5x on small-payload writes) with
+  up to 61% fewer parse allocations.
 
 ## Using JsonCpp in your project
 
-### The vcpkg dependency manager
-You can download and install JsonCpp using the [vcpkg](https://github.com/Microsoft/vcpkg/) dependency manager:
+### CMake (`FetchContent` or `add_subdirectory`)
 
-    git clone https://github.com/Microsoft/vcpkg.git
-    cd vcpkg
-    ./bootstrap-vcpkg.sh
-    ./vcpkg integrate install
-    vcpkg install jsoncpp
+This fork provides the same CMake targets as upstream `master`: `jsoncpp_lib`
+(shared), `jsoncpp_static` (static), `jsoncpp_object` (object), and the
+namespaced target `JsonCpp::JsonCpp` (available both in-tree and via
+`find_package`).
 
-The JsonCpp port in vcpkg is kept up to date by Microsoft team members and community contributors. If the version is out of date, please [create an issue or pull request](https://github.com/Microsoft/vcpkg) on the vcpkg repository.
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  jsoncpp
+  GIT_REPOSITORY https://github.com/jidzhang/jsoncpp.git
+  GIT_TAG        main
+)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(JSONCPP_WITH_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(jsoncpp)
 
-### Amalgamated source
-https://github.com/open-source-parsers/jsoncpp/wiki/Amalgamated-(Possibly-outdated)
+target_link_libraries(my_app PRIVATE JsonCpp::JsonCpp)
+# or explicitly: jsoncpp_static / jsoncpp_lib
+```
+
+Or with a git submodule:
+
+```cmake
+add_subdirectory(third_party/jsoncpp EXCLUDE_FROM_ALL)
+target_link_libraries(my_app PRIVATE JsonCpp::JsonCpp)
+```
+
+### CMake (build, install, and `find_package`)
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix /path/to/install
+```
+
+Downstream consumer:
+
+```cmake
+find_package(jsoncpp CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE JsonCpp::JsonCpp)
+```
+
+Common CMake options:
+
+| Option | Default | Description |
+|---|---:|---|
+| `BUILD_SHARED_LIBS` | `ON` | Build `jsoncpp_lib` shared library (`PRIVATE JSON_DLL_BUILD` on Windows; does not leak onto `jsoncpp_static`) |
+| `BUILD_STATIC_LIBS` | `ON` | Build `jsoncpp_static` static library (`jsoncpp_static.lib` on MSVC when shared is also `ON`, otherwise `jsoncpp.lib`) |
+| `BUILD_OBJECT_LIBS` | `ON` | Build `jsoncpp_object` object library |
+| `BUILD_WITH_CXX_11` | `ON` | Request C++11 when supported; set `OFF` (or `CMAKE_CXX_STANDARD=98`) for C++03/C++98 builds |
+| `JSONCPP_STATIC_WINDOWS_RUNTIME` | `OFF` | Use static MSVC runtime (`/MT`/`/MTd`) |
+| `JSONCPP_WITH_TESTS` | `ON` | Build unit and reader/writer tests |
+| `JSONCPP_WITH_POST_BUILD_UNITTEST` | `ON` | Run `jsoncpp_test` as a post-build step |
+| `JSONCPP_WITH_EXAMPLE` | `OFF` | Build the 4 examples under `example/` |
+| `JSONCPP_WITH_INSTALL` | `ON` | Include headers, libraries, CMake package, and `.pc` file in install target |
+
+### Handling untrusted input
+
+- `CharReader::parse()` returns `false` for syntax errors but **throws**
+  `Json::RuntimeError` when the nesting exceeds `stackLimit` (256 by default);
+  a few hundred bytes of `[[[[...` are enough. Wrap the call in `try/catch`, or
+  build with `JSON_USE_EXCEPTION=0`, where it is reported like any other error.
+- `stackLimit` only counts nesting levels. Each level costs roughly 260 bytes
+  of stack in a VS2019 x64 release build (the 1 MB main stack overflowed
+  between 3500 and 4000 levels), more in debug builds. On a thread with a small
+  stack even the default limit can overflow, so do not parse deep documents on
+  such threads and do not raise `stackLimit` without checking the stack.
+- Strings are not validated as UTF-8 on input; malformed bytes are stored as
+  received. On output they become U+FFFD (default) or are passed through with
+  `emitUTF8`. Validate upstream if you need guaranteed UTF-8.
+- The writer never escapes `<`, `>` or `&`, and with `emitUTF8` it passes
+  U+2028/U+2029 through. Do not embed its output directly in HTML or
+  JavaScript; escape it for the target context first.
+- `Value::operator[](ArrayIndex)` and `resize()` fill the gap up to the index
+  with nulls, so an index taken from untrusted input can exhaust memory.
+  Range-check it against the array size first.
+- Duplicate object keys are accepted and the last one wins unless
+  `rejectDupKeys` is set.
 
 ### Generated trees (`dist/` and `src-flat/`)
 
-`dist/jsoncpp.cpp` + `dist/json/json.h` + `dist/json/json-forwards.h` (the
-amalgamated release) and `src-flat/json/` (the same code with local `"./x.h"`
-includes, so it builds without any `-I`) are **generated** from `src/lib_json/`
-and `include/json/`. They are not tracked by git, and must not be edited by
-hand. Rebuild them with:
+For legacy projects that drop sources directly into a build without CMake, two
+derived trees are generated from the single source copy (`src/lib_json/` and
+`include/json/`):
 
-    gen_copies.bat               # both trees
-    gen_copies.bat dist          # dist/ only
-    gen_copies.bat flat          # src-flat/ only
-    python -I _copies_check.py   # verify the generated trees against the source
+- **`dist/`**: amalgamated single-file release (`dist/jsoncpp.cpp`,
+  `dist/json/json.h`, `dist/json/json-forwards.h`).
+- **`src-flat/json/`**: flat directory containing every header and source with
+  `<json/x.h>` rewritten to `"./x.h"`, so it compiles with no `-I` flag at all.
 
-`gen_copies.bat` locates a Python 3 interpreter itself; `python gen_copies.py
-[dist|flat]` is the equivalent direct call. The test scripts
-(`run_test_dist.bat`, `run_test_flat.bat`, `run_test_oldgcc.bat`,
-`run_test_vs2005.bat`, `run_test_extra.bat`) run the generator themselves, so
-this is only needed when you want the trees standalone.
+Neither tree is tracked by git, and neither should be edited by hand. Generate
+and verify them with:
 
-### The Meson Build System
-If you are using the [Meson Build System](http://mesonbuild.com), then you can get a wrap file by downloading it from [Meson WrapDB](https://wrapdb.mesonbuild.com/jsoncpp), or simply use `meson wrap install jsoncpp`.
+```sh
+gen_copies.bat               # generate both dist/ and src-flat/
+gen_copies.bat dist          # dist/ only
+gen_copies.bat flat          # src-flat/ only
+python -I _copies_check.py   # verify generated trees match the source (DIFF_COUNT=0)
+```
 
-### Other ways
-If you have trouble, see the [Wiki](https://github.com/open-source-parsers/jsoncpp/wiki), or post a question as an Issue.
+`python gen_copies.py [dist|flat]` is the direct cross-platform equivalent.
+
+### Testing and benchmarks
+
+Windows verification scripts in the repository root:
+
+- `build_all.bat` -- full VS2019 Debug x64 CMake rebuild (`build/jsoncpp.sln`) + post-build unit tests.
+- `run_test.bat` / `run_test_dist.bat` / `run_test_flat.bat` -- VS2019 unit tests across source, amalgamated, and flat trees (plus `JSON_USE_EXCEPTION=0` compile gate).
+- `run_test_vs2005.bat` -- VS2005 (MSVC 8.0, C++03) x86 & x64 gate across all three trees.
+- `run_test_oldgcc.bat` -- MinGW GCC 4.7.1, 4.8.1, and 12.2.0 (i686) across C++98/C++11/C++17.
+- `run_test_extra.bat` -- `JSON_NO_INT64` and i686 x87/SSE2 bit-exact float parse gates.
+- `run_bench.bat` -- large-document + small-payload (with allocation tracking) microbenchmarks.
+
+## Documentation
+
+Upstream API reference (Doxygen):
+[open-source-parsers.github.io/jsoncpp-docs/doxygen](https://open-source-parsers.github.io/jsoncpp-docs/doxygen/index.html)
 
 ## Benchmarks
 
-Measured with [miloyip/nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark) on Windows x64 (MSVC 2019 `/O2 /MT /std:c++17`) across its three standard datasets (`canada.json` 2.15 MB, `citm_catalog.json` 1.65 MB, `twitter.json` 0.60 MB). Throughput numbers are geometric means of 4 interleaved rounds (10 trials/round, `USE_MEMORYSTAT=0`); conformance and DOM memory/allocation counts are measured with `USE_MEMORYSTAT=1`.
+Re-measured 2026-12-05 with [miloyip/nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark) on Windows x64 (MSVC 2019 `/O2 /MT /std:c++17`) across its three standard datasets (`canada.json` 2.15 MB, `citm_catalog.json` 1.65 MB, `twitter.json` 0.60 MB). The upstream baseline is jsoncpp `master` at commit `93acc7b` (2026-10-26; `version.h` reports 1.10.0 as the in-development version -- the latest published upstream release is 1.9.8, which measures the same as `master`). All libraries are built by the same compiler in one session and interleaved over 8 ABBA rounds (each suite reports the min of 10 trials, as in the original benchmark); round aggregation uses a median-anchored outlier filter, and a RapidJSON reference test present in every binary anchors clock stability (cross-binary delta < 2%). Absolute MB/s vary with machine state -- the interleaved fork-vs-master ratio is the primary comparison.
 
 ### Throughput (GeoMean MB/s, median ms for `canada` / `citm` / `twitter`)
 
 | Library | Parse | Stringify | Prettify | Statistics |
 |---|---:|---:|---:|---:|
-| **JsonCpp (this fork)** | **165.4 MB/s** (`38.3 / 5.30 / 2.32 ms`) | **353.5 MB/s** (`34.0 / 1.26 / 1.13 ms`) | **258.5 MB/s** (`39.3 / 2.22 / 1.41 ms`) | **2092.6 MB/s** |
-| JsonCpp (upstream `master` 1.10.0) | 80.6 MB/s (`115.5 / 8.53 / 4.13 ms`) | 129.1 MB/s (`49.2 / 5.26 / 3.83 ms`) | 96.8 MB/s (`61.2 / 8.12 / 4.72 ms`) | 1803.3 MB/s |
-| cJSON | 239.5 MB/s (`24.8 / 3.62 / 1.73 ms`) | 317.2 MB/s (`63.0 / 1.24 / 0.86 ms`) | 288.2 MB/s (`62.5 / 1.42 / 1.00 ms`) | 5145.5 MB/s |
-| nlohmann/json | 424.5 MB/s (`6.25 / 2.84 / 1.57 ms`) | 1876.3 MB/s (`4.82 / 0.33 / 0.21 ms`) | 963.0 MB/s (`9.72 / 0.97 / 0.25 ms`) | 5836.0 MB/s |
-| RapidJSON | 786.1 MB/s (`3.40 / 1.29 / 1.00 ms`) | 963.3 MB/s (`6.98 / 0.72 / 0.48 ms`) | 643.7 MB/s (`11.4 / 1.12 / 0.62 ms`) | 14988.3 MB/s |
-| yyjson | 2305.9 MB/s (`1.82 / 0.65 / 0.15 ms`) | 3690.9 MB/s (`1.95 / 0.21 / 0.10 ms`) | 1850.2 MB/s (`5.81 / 0.42 / 0.14 ms`) | 11902.3 MB/s |
+| **JsonCpp (this fork)** | **155.2 MB/s** (`39.76 / 5.86 / 2.44 ms`) | **353.1 MB/s** (`34.75 / 1.28 / 1.08 ms`) | **243.0 MB/s** (`39.63 / 2.53 / 1.48 ms`) | **1925.9 MB/s** (`2.26 / 0.43 / 0.31 ms`) |
+| JsonCpp (upstream `master`) | 80.0 MB/s (`116.01 / 8.59 / 4.17 ms`) | 124.0 MB/s (`48.54 / 5.60 / 4.11 ms`) | 95.1 MB/s (`60.13 / 8.40 / 4.90 ms`) | 1651.1 MB/s (`3.14 / 0.55 / 0.27 ms`) |
+| cJSON | 138.3 MB/s (`116.59 / 3.77 / 1.83 ms`) | 309.3 MB/s (`63.02 / 1.31 / 0.87 ms`) | 276.9 MB/s (`63.10 / 1.52 / 1.05 ms`) | 4995.8 MB/s |
+| nlohmann/json | 416.6 MB/s (`6.37 / 2.92 / 1.58 ms`) | 1846.6 MB/s (`4.91 / 0.33 / 0.21 ms`) | 950.8 MB/s (`9.53 / 1.04 / 0.25 ms`) | 5389.9 MB/s |
+| RapidJSON | 778.7 MB/s (`3.44 / 1.31 / 1.00 ms`) | 1006.5 MB/s (`7.15 / 0.57 / 0.52 ms`) | 643.8 MB/s (`11.13 / 1.14 / 0.63 ms`) | 14965.8 MB/s |
+| yyjson | 2264.4 MB/s (`1.84 / 0.66 / 0.15 ms`) | 3697.1 MB/s (`1.94 / 0.21 / 0.10 ms`) | 1799.3 MB/s (`5.80 / 0.45 / 0.14 ms`) | 13186.6 MB/s |
 
 ### Conformance & DOM Memory
 
 | Library | Conformance | `canada.json` DOM (allocs) | `citm_catalog.json` DOM (allocs) | `twitter.json` DOM (allocs) |
 |---|---:|---:|---:|---:|
 | **JsonCpp (this fork)** | **127 / 136** | 19.59 MB (**279k**) | 5.29 MB (**81k**) | 1.40 MB (**19k**) |
-| JsonCpp (upstream `master` 1.10.0) | 127 / 136 | 19.59 MB (721k) | 5.29 MB (82k) | 1.40 MB (22k) |
+| JsonCpp (upstream `master`) | 127 / 136 | 19.59 MB (721k) | 5.29 MB (82k) | 1.40 MB (22k) |
 | cJSON | 123 / 136 | 10.20 MB (278k) | 2.57 MB (79k) | 1.23 MB (34k) |
 | nlohmann/json | 135 / 136 | 4.09 MB (113k) | 3.46 MB (62k) | 1.64 MB (29k) |
 | RapidJSON (default) | 117 / 136 | 3.02 MB (62) | 1.07 MB (30) | 0.76 MB (26) |
 | yyjson | 136 / 136 | 7.87 MB (3) | 3.29 MB (3) | 1.20 MB (3) |
 
-Compared to upstream JsonCpp `master`, this fork delivers **2.05x** parse, **2.74x** compact stringify (**4.17x** on `citm_catalog.json`), and **2.67x** prettify throughput while cutting parse-time heap allocations by up to **61%** (`canada.json`) with identical conformance (`127/136`). Remaining gaps versus `nlohmann/json`, `RapidJSON`, and `yyjson` stem from preserving JsonCpp's `std::map`-backed array storage and `snprintf("%.17g")` float formatting for ABI/compatibility reasons.
+Compared to upstream JsonCpp `master`, this fork delivers **1.94x** parse, **2.85x** compact stringify (**4.36x** on `citm_catalog.json`), and **2.56x** prettify throughput while cutting parse-time heap allocations by up to **61%** (`canada.json`) with identical conformance (`127/136`). Remaining gaps versus `nlohmann/json`, `RapidJSON`, and `yyjson` stem from preserving JsonCpp's `std::map`-backed array storage and `snprintf("%.17g")` float formatting for ABI/compatibility reasons.
 
 ## License
 

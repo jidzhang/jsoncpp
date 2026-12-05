@@ -315,6 +315,11 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
     return firstByte;
 
   if (firstByte < 0xE0) {
+    // 0x80-0xBF is a stray continuation byte, not a lead; report it without
+    // swallowing the character that follows (review-report L2).
+    if (firstByte < 0xC0)
+      return REPLACEMENT_CHARACTER;
+
     if (e - s < 2)
       return REPLACEMENT_CHARACTER;
 
@@ -1427,6 +1432,10 @@ bool BuiltStyledStreamWriter::hasCommentForValue(const Value& value) {
 
 namespace {
 
+// Largest precision printf can honor for a double; parseStreamWriterSettings()
+// clamps to it and StreamWriterBuilder::validate() reports larger values.
+const unsigned int maxRealPrecision = 17;
+
 // Length is derived from the literal, so a rename cannot silently leave a
 // stale hand-counted length behind. Array-reference parameter keeps this
 // C++03-valid (verified with VS2005 and gcc 4.7).
@@ -1565,8 +1574,8 @@ static void parseStreamWriterSettings(Value const& settings,
   if (!dnp) {
     cfg.nullSymbol.assign("null", 4);
   }
-  if (pre > 17)
-    pre = 17;
+  if (pre > maxRealPrecision)
+    pre = maxRealPrecision;
   cfg.precision = pre;
 }
 
@@ -1606,6 +1615,18 @@ bool StreamWriterBuilder::validate(Json::Value* invalid) const {
     String const& key = keys[i];
     if (valid_keys.find(key) == valid_keys.end()) {
       inv[key] = settings_[key];
+    }
+  }
+  // printf treats a precision of 0 as 1, and anything above 17 only adds noise:
+  // both silently mangle every real that is written, so report them as invalid.
+  // isUInt() rather than isInt64() so that this also compiles under
+  // JSON_NO_INT64. It is false for negative and out-of-range values, which
+  // asUInt() would otherwise reject by throwing.
+  if (settings_.isMember("precision")) {
+    const Value& precision = settings_["precision"];
+    if (!precision.isUInt() || precision.asUInt() == 0 ||
+        precision.asUInt() > maxRealPrecision) {
+      inv["precision"] = precision;
     }
   }
   return inv.empty();

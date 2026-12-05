@@ -108,11 +108,14 @@ public:
    *    NaN values as "NaN", positive infinity as "Infinity", and negative
    *  infinity as "-Infinity".
    *  - "precision": int
-   *  - Number of precision digits for formatting of real values.
+   *  - Number of precision digits for formatting of real values. Values above
+   *    17 are clamped to 17; validate() reports 0 and anything above 17.
    *  - "precisionType": "significant"(default) or "decimal"
    *  - Type of precision for formatting of real values.
-
-   *  You can examine 'settings_` yourself
+   *  - "emitUTF8": false or true
+   *  - If true, outputs raw UTF8 strings instead of escaping them.
+   *
+   *  You can examine `settings_` yourself
    *  to see the defaults. You can also write and read them just like any
    *  JSON Value.
    *  \sa setDefaults()
