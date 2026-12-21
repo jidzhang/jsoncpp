@@ -306,6 +306,10 @@ String valueToString(double value, unsigned int precision,
 
 String valueToString(bool value) { return value ? "true" : "false"; }
 
+static inline bool isUtf8Continuation(char ch) {
+  return (static_cast<unsigned char>(ch) & 0xC0) == 0x80;
+}
+
 static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
   const unsigned int REPLACEMENT_CHARACTER = 0xFFFD;
 
@@ -321,7 +325,7 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
     if (firstByte < 0xC0)
       return REPLACEMENT_CHARACTER;
 
-    if (e - s < 2)
+    if (e - s < 2 || !isUtf8Continuation(s[1]))
       return REPLACEMENT_CHARACTER;
 
     unsigned int calculated =
@@ -332,7 +336,7 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
   }
 
   if (firstByte < 0xF0) {
-    if (e - s < 3)
+    if (e - s < 3 || !isUtf8Continuation(s[1]) || !isUtf8Continuation(s[2]))
       return REPLACEMENT_CHARACTER;
 
     unsigned int calculated = ((firstByte & 0x0F) << 12) |
@@ -348,7 +352,8 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
   }
 
   if (firstByte < 0xF8) {
-    if (e - s < 4)
+    if (e - s < 4 || !isUtf8Continuation(s[1]) || !isUtf8Continuation(s[2]) ||
+        !isUtf8Continuation(s[3]))
       return REPLACEMENT_CHARACTER;
 
     unsigned int calculated = ((firstByte & 0x07) << 18) |
@@ -356,8 +361,10 @@ static unsigned int utf8ToCodepoint(const char*& s, const char* e) {
                               ((static_cast<unsigned int>(s[2]) & 0x3F) << 6) |
                               (static_cast<unsigned int>(s[3]) & 0x3F);
     s += 3;
-    // oversized encoded characters are invalid
-    return calculated < 0x10000 ? REPLACEMENT_CHARACTER : calculated;
+    // oversized encoded characters and values above U+10FFFF are invalid
+    return (calculated < 0x10000 || calculated > 0x10FFFF)
+               ? REPLACEMENT_CHARACTER
+               : calculated;
   }
 
   return REPLACEMENT_CHARACTER;
@@ -453,7 +460,7 @@ static void writeQuotedStringToSink(Sink& sink, const char* value,
         } else {
           codepoint -= FIRST_SURROGATE_PAIR_CODEPOINT;
           char esc[12];
-          writeUnicodeEscape(esc, (codepoint >> 10) + 0xD800);
+          writeUnicodeEscape(esc, ((codepoint >> 10) & 0x3FF) + 0xD800);
           writeUnicodeEscape(esc + 6, (codepoint & 0x3FF) + 0xDC00);
           sink.append(esc, 12);
         }

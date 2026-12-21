@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux GCC / ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: C++98
+            std: '98'
+            cxx11: 'OFF'
+            secure: 'OFF'
+          - name: C++11
+            std: '11'
+            cxx11: 'ON'
+            secure: 'OFF'
+          - name: C++17-secure
+            std: '17'
+            cxx11: 'ON'
+            secure: 'ON'
+          - name: C++20
+            std: '20'
+            cxx11: 'ON'
+            secure: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
+            -DBUILD_WITH_CXX_11=${{ matrix.cxx11 }} \
+            -DJSONCPP_USE_SECURE_MEMORY=${{ matrix.secure }} \
+            -DJSONCPP_WITH_EXAMPLE=ON \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Compile gate (JSON_USE_EXCEPTION=0, JSON_NO_INT64)
+        if: matrix.name == 'C++11'
+        run: |
+          cmake -S . -B build-noexc -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS=-DJSON_USE_EXCEPTION=0 \
+            -DJSONCPP_WITH_TESTS=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_OBJECT_LIBS=OFF
+          cmake --build build-noexc --parallel
+
+          cmake -S . -B build-no64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS=-DJSON_NO_INT64 \
+            -DJSONCPP_WITH_TESTS=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_OBJECT_LIBS=OFF
+          cmake --build build-no64 --parallel
+
+      - name: Install and verify package
+        if: matrix.name == 'C++17-secure'
+        run: |
+          cmake --install build --prefix "$PWD/install"
+          config="$(find "$PWD/install" -name jsoncppConfig.cmake | head -n 1)"
+          targets="$(find "$PWD/install" -name jsoncpp-targets.cmake | head -n 1)"
+          test -n "$config"
+          test -n "$targets"
+          grep -q 'JSONCPP_USE_SECURE_MEMORY=1' "$targets"
+          test -z "$(find "$PWD/install" \( -name '*.obj' -o -name '*.o' \) | head -n 1)"
+
+  windows:
+    name: Windows MSVC / ${{ matrix.name }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: shared-C++17
+            shared: 'ON'
+            std: '17'
+            config: Release
+            example: 'ON'
+            secure: 'OFF'
+            mt: 'OFF'
+          - name: static-debug-C++14
+            shared: 'OFF'
+            std: '14'
+            config: Debug
+            example: 'ON'
+            secure: 'OFF'
+            mt: 'ON'
+          - name: shared-secure-C++17
+            shared: 'ON'
+            std: '17'
+            config: Release
+            example: 'ON'
+            secure: 'ON'
+            mt: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -A x64
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+          -DCMAKE_CXX_STANDARD=${{ matrix.std }}
+          -DJSONCPP_WITH_EXAMPLE=${{ matrix.example }}
+          -DJSONCPP_USE_SECURE_MEMORY=${{ matrix.secure }}
+          -DJSONCPP_STATIC_WINDOWS_RUNTIME=${{ matrix.mt }}
+          -DJSONCPP_WITH_TESTS=ON
+          -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+
+      - name: Compile gate (JSON_USE_EXCEPTION=0)
+        if: matrix.name == 'shared-C++17'
+        run: |
+          cmake -S . -B build-noexc -A x64 -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF -DJSONCPP_WITH_TESTS=OFF "-DCMAKE_CXX_FLAGS=/DJSON_USE_EXCEPTION=0"
+          cmake --build build-noexc --config Release --parallel
+
+  generated-trees:
+    name: Generated trees (dist / src-flat)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate and verify copies
+        run: |
+          python3 gen_copies.py
+          python3 -I _copies_check.py
+
+      - name: Build and test dist/jsoncpp.cpp
+        run: |
+          g++ -std=c++11 -O2 -I dist -I include -I src/test_lib_json \
+            dist/jsoncpp.cpp \
+            src/test_lib_json/main.cpp src/test_lib_json/jsontest.cpp src/test_lib_json/fuzz.cpp \
+            -o test_dist
+          ./test_dist
+
+      - name: Build and test src-flat
+        run: |
+          g++ -std=c++11 -O2 -I src-flat -I src-flat/json -I src/test_lib_json \
+            src-flat/json/json_reader.cpp src-flat/json/json_value.cpp src-flat/json/json_writer.cpp \
+            src/test_lib_json/main.cpp src/test_lib_json/jsontest.cpp src/test_lib_json/fuzz.cpp \
+            -o test_flat
+          ./test_flat

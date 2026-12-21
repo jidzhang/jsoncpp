@@ -683,6 +683,10 @@ public:
   /// \post type() is unchanged
 #if defined(JSONCPP_HAS_STRING_VIEW) && JSONCPP_HAS_STRING_VIEW
   inline void removeMember(std::string_view key) {
+    if (type() != nullValue && type() != objectValue) {
+      removeMember("");
+      return;
+    }
     char const* data = key.data() ? key.data() : "";
     removeMember(data, data + key.length(), JSONCPP_NULL);
   }

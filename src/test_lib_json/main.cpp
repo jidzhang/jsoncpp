@@ -140,13 +140,13 @@ struct ValueTest : JsonTest::TestCase {
 };
 
 Json::String ValueTest::normalizeFloatingPointStr(const Json::String& s) {
-  std::string::size_type index = s.find_last_of("eE");
+  Json::String::size_type index = s.find_last_of("eE");
   if (index == s.npos)
     return s;
   std::size_t signWidth = (s[index + 1] == '+' || s[index + 1] == '-') ? 1 : 0;
-  std::string::size_type exponentStartIndex = index + 1 + signWidth;
+  Json::String::size_type exponentStartIndex = index + 1 + signWidth;
   Json::String normalized = s.substr(0, exponentStartIndex);
-  std::string::size_type indexDigit =
+  Json::String::size_type indexDigit =
       s.find_first_not_of('0', exponentStartIndex);
   Json::String exponent = "0";
   if (indexDigit != s.npos) { // nonzero exponent
@@ -157,8 +157,8 @@ Json::String ValueTest::normalizeFloatingPointStr(const Json::String& s) {
 
 JSONTEST_FIXTURE_LOCAL(ValueTest, checkNormalizeFloatingPointStr) {
   struct TestData {
-    std::string in;
-    std::string out;
+    Json::String in;
+    Json::String out;
   } const testData[] = {
       {"0.0", "0.0"},
       {"0e0", "0e0"},
@@ -1889,11 +1889,11 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, WideString) {
   // Spelled as explicit UTF-8 bytes rather than \u escapes: a narrow \u
   // escape is converted to the execution character set, which is not UTF-8
   // on MSVC without /utf-8 (and VS2005 has no /utf-8 switch at all).
-  const std::string uni =
+  const Json::String uni =
       "\xE5\xBC\x8F" // U+5F0F "shi"
       "\xEF\xBC\x8C" // U+FF0C fullwidth comma
       "\xE8\xBF\x9B"; // U+8FDB "jin"
-  std::string styled;
+  Json::String styled;
   {
     Json::Value v;
     v["abc"] = uni;
@@ -1902,7 +1902,7 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, WideString) {
   Json::Value root;
   {
     JSONCPP_STRING errs;
-    std::istringstream iss(styled);
+    Json::IStringStream iss(styled);
     bool ok = parseFromStream(Json::CharReaderBuilder(), iss, &root, &errs);
     JSONTEST_ASSERT(ok);
     if (!ok) {
@@ -2823,7 +2823,7 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharactersWithUTF8) {
   CharReaderPtr cr(rb.newCharReader());
   for (unsigned i = 0; i < 0x20; ++i) {
     Json::Value root;
-    root["test"] = std::string(1, static_cast<char>(i));
+    root["test"] = Json::String(1, static_cast<char>(i));
     const Json::String expected =
         Json::String("{\n\t\"test\" : \"") + kControlCharEscapes[i] + "\"\n}";
     const Json::String written = Json::writeString(b, root);
@@ -2881,7 +2881,7 @@ struct ReaderTest : JsonTest::TestCase {
   template <typename Input>
   void checkParse(Input&& input,
                   const std::vector<Json::Reader::StructuredError>& structured,
-                  const std::string& formatted) {
+                  const Json::String& formatted) {
     checkParse(input, structured);
     JSONTEST_ASSERT_EQUAL(formatted, reader->getFormattedErrorMessages());
   }
@@ -3019,11 +3019,7 @@ JSONTEST_FIXTURE_LOCAL(ReaderTest, strictModeParseNumber) {
 
 JSONTEST_FIXTURE_LOCAL(ReaderTest, parseChineseWithOneError) {
   checkParse("{ \"pr"
-#if JSONCPP_CXX_STD_11
-             u8"\u4f50\u85e4" // "Sato"
-#else
-             "\u4f50\u85e4" // "Sato"
-#endif
+             "\xE4\xBD\x90\xE8\x97\xA4" // U+4F50 U+85E4, "Sato"
              "erty\" :: \"value\" }",
              {{18, 19, "Syntax error: value, object or array expected."}},
              "* Line 1, Column 19\n  Syntax error: value, object or array "
@@ -3175,13 +3171,10 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseString) {
     bool ok = reader->parse(doc, doc + std::strlen(doc), &root, &errs);
     JSONTEST_ASSERT(ok);
     JSONTEST_ASSERT(errs.empty());
-#if JSONCPP_CXX_STD_11
-    JSONTEST_ASSERT_EQUAL(u8"\u8A2a", root[0].asString()); // "visit" (U+8A2A)
-#else
     // Explicit UTF-8 bytes: a narrow \u escape would be converted to the
-    // execution character set on MSVC without /utf-8 (VS2005 has none).
+    // execution character set on MSVC without /utf-8 (VS2005 has none), and
+    // u8 literals change to char8_t in C++20.
     JSONTEST_ASSERT_EQUAL("\xE8\xA8\xAA", root[0].asString()); // U+8A2A
-#endif // JSONCPP_CXX_STD_11
   }
   {
     char const doc[] = "[ \"\\uD801\" ]";
@@ -3725,7 +3718,7 @@ struct CharReaderAllowDropNullTest : JsonTest::TestCase {
     return [=](const Value& root) { JSONTEST_ASSERT_EQUAL(root, v); };
   }
 
-  ValueCheck objGetAnd(std::string idx, ValueCheck f) {
+  ValueCheck objGetAnd(Json::String idx, ValueCheck f) {
     return [=](const Value& root) { f(root.get(idx, true)); };
   }
 
@@ -4067,8 +4060,8 @@ JSONTEST_FIXTURE_LOCAL(IteratorTest, decrement) {
   Json::Value json;
   json["k1"] = "a";
   json["k2"] = "b";
-  std::vector<std::string> values;
-  std::vector<std::string> expected;
+  std::vector<Json::String> values;
+  std::vector<Json::String> expected;
   expected.push_back("b");
   expected.push_back("a");
   for (Json::Value::const_iterator it = json.end(); it != json.begin();) {
@@ -4085,14 +4078,14 @@ JSONTEST_FIXTURE_LOCAL(IteratorTest, reverseIterator) {
   Json::Value json;
   json["k1"] = "a";
   json["k2"] = "b";
-  std::vector<std::string> values;
+  std::vector<Json::String> values;
   typedef Json::Value::const_iterator Iter;
   std::reverse_iterator<Iter> re = std::reverse_iterator<Iter>(json.begin());
   for (std::reverse_iterator<Iter> it = std::reverse_iterator<Iter>(json.end());
        it != re; ++it) {
     values.push_back(it->asString());
   }
-  std::vector<std::string> expected;
+  std::vector<Json::String> expected;
   expected.push_back("b");
   expected.push_back("a");
   JSONTEST_ASSERT(values.size() == expected.size());
@@ -4639,6 +4632,14 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, stringViewOverloads) {
   JSONTEST_ASSERT(!obj.isMember(kAlpha));
   obj.removeMember(emptySv);
   JSONTEST_ASSERT(!obj.isMember(emptySv));
+
+#if JSON_USE_EXCEPTION
+  // void removeMember(std::string_view) must enforce the same object/null
+  // precondition as void removeMember(const String&) and
+  // removeMember(const char*).
+  Json::Value nonObj(42);
+  JSONTEST_ASSERT_THROWS(nonObj.removeMember(std::string_view("alpha")));
+#endif
 }
 #endif
 
@@ -4875,10 +4876,10 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharacters) {
       if (!emitUTF8 && i >= 0x80)
         break; // The algorithm would try to parse UTF-8, so stop here.
 
-      std::string raw(1, static_cast<char>(i));
+      Json::String raw(1, static_cast<char>(i));
       // Control characters come from the shared table; of the printable
       // bytes only the quote and the backslash need an escape.
-      std::string esc = raw;
+      Json::String esc = raw;
       if (i < 0x20)
         esc = kControlCharEscapes[i];
       else if (i == '"')
@@ -4889,7 +4890,7 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, escapeControlCharacters) {
       Json::Value root;
       root["test"] = raw;
       JSONTEST_ASSERT_STRING_EQUAL(
-          std::string("{\n\t\"test\" : \"") + esc + "\"\n}",
+          Json::String("{\n\t\"test\" : \"") + esc + "\"\n}",
           Json::writeString(b, root))
           << ", emit=" << emitUTF8 << ", i=" << i;
     }
@@ -4934,6 +4935,60 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, strayContinuationByteIsReplaced) {
                                Json::valueToQuotedString("\xC3\xA9", 2));
 }
 
+JSONTEST_FIXTURE_LOCAL(StreamWriterTest, invalidUtf8EncodingIsReplaced) {
+  // Valid maximum Unicode scalar U+10FFFF encodes to a valid surrogate pair.
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\udbff\\udfff\"",
+                               Json::valueToQuotedString("\xF4\x8F\xBF\xBF", 4));
+
+  // Code points > U+10FFFF (e.g. U+110000, U+1FFFFF) are invalid UTF-8 and must
+  // become U+FFFD rather than overflowing surrogate-pair arithmetic into
+  // invalid low+low surrogates.
+  const Json::String over110000 =
+      Json::valueToQuotedString("\xF4\x90\x80\x80", 4);
+  const Json::String over1fffff =
+      Json::valueToQuotedString("\xF7\xBF\xBF\xBF", 4);
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffd\"", over110000);
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffd\"", over1fffff);
+
+  struct ReaderGuard {
+    CharReaderPtr r;
+    explicit ReaderGuard(CharReaderPtr p) : r(p) {}
+    ~ReaderGuard() { delete r; }
+  };
+  Json::CharReaderBuilder rb;
+  ReaderGuard guard(rb.newCharReader());
+  Json::Value parsed;
+  Json::String errs;
+  JSONTEST_ASSERT(guard.r->parse(
+      over110000.data(), over110000.data() + over110000.size(), &parsed, &errs));
+  JSONTEST_ASSERT(guard.r->parse(
+      over1fffff.data(), over1fffff.data() + over1fffff.size(), &parsed, &errs));
+
+  // Multi-byte lead bytes followed by non-continuation bytes must not swallow
+  // the following valid ASCII or UTF-8 bytes.
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffdA\"",
+                               Json::valueToQuotedString("\xC2" "A", 2));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffd\\\"\"",
+                               Json::valueToQuotedString("\xC2\"", 2));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffdAB\"",
+                               Json::valueToQuotedString("\xE2" "AB", 3));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffd\\u00e9\"",
+                               Json::valueToQuotedString("\xE2\xC3\xA9", 3));
+  JSONTEST_ASSERT_STRING_EQUAL("\"\\ufffdABC\"",
+                               Json::valueToQuotedString("\xF0" "ABC", 4));
+
+  // Truncated 3-byte and 4-byte prefixes followed by 'A' must preserve 'A'.
+  const Json::String trunc3 = Json::valueToQuotedString("\xE2\x80" "A", 3);
+  JSONTEST_ASSERT(trunc3.find("\\ufffd") != Json::String::npos);
+  JSONTEST_ASSERT(trunc3.size() >= 2 && trunc3[trunc3.size() - 2] == 'A' &&
+                  trunc3[trunc3.size() - 1] == '"');
+
+  const Json::String trunc4 = Json::valueToQuotedString("\xF0\x90\x80" "A", 4);
+  JSONTEST_ASSERT(trunc4.find("\\ufffd") != Json::String::npos);
+  JSONTEST_ASSERT(trunc4.size() >= 2 && trunc4[trunc4.size() - 2] == 'A' &&
+                  trunc4[trunc4.size() - 1] == '"');
+}
+
 JSONTEST_FIXTURE_LOCAL(StreamWriterTest, precisionIsValidated) {
   Json::StreamWriterBuilder b;
   JSONTEST_ASSERT(b.validate(JSONCPP_NULL));
@@ -4960,7 +5015,7 @@ JSONTEST_FIXTURE_LOCAL(StreamWriterTest, precisionIsValidated) {
 
 JSONTEST_FIXTURE_LOCAL(ValueTest, removeMemberStringWithEmbeddedNul) {
   Json::Value obj(Json::objectValue);
-  const std::string key("a\0b", 3);
+  const Json::String key("a\0b", 3);
   obj[key] = 1;
   obj["a"] = 2;
 
@@ -4971,7 +5026,7 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, removeMemberStringWithEmbeddedNul) {
   JSONTEST_ASSERT_EQUAL(1u, obj.size());
 
   Json::Value null;
-  null.removeMember(std::string("a\0b", 3));
+  null.removeMember(Json::String("a\0b", 3));
   JSONTEST_ASSERT(null.isNull());
 }
 
@@ -5038,6 +5093,19 @@ void ValueTest::runCZStringTests() {
   // released once and the new one adopted.
   str5 = std::move(str3);
   JSONTEST_ASSERT_STRING_EQUAL("param", str5.data());
+
+  // Self-move-assignment on an owning CZString must not free and null its own
+  // buffer (using an alias avoids -Wself-move on newer GCC/Clang).
+  Json::Value::CZString selfSrc("keep", 4,
+                                Json::Value::CZString::duplicateOnCopy);
+  Json::Value::CZString selfOwned((selfSrc)); // owning "keep"
+  Json::Value::CZString& selfAlias = selfOwned;
+  selfOwned = std::move(selfAlias);
+  JSONTEST_ASSERT(selfOwned.data() != JSONCPP_NULL);
+  if (selfOwned.data() != JSONCPP_NULL) {
+    JSONTEST_ASSERT_EQUAL(4u, selfOwned.length());
+    JSONTEST_ASSERT_STRING_EQUAL("keep", selfOwned.data());
+  }
 #endif
 }
 #else
@@ -5093,15 +5161,15 @@ JSONTEST_FIXTURE_LOCAL(IteratorTest, members) {
   j["k1"] = "a";
   j["k2"] = "b";
 
-  std::vector<std::string> keys;
-  std::vector<std::string> values;
+  std::vector<Json::String> keys;
+  std::vector<Json::String> values;
 
   for (const auto& member : j.members()) {
     keys.push_back(member.name);
     values.push_back(member.value.asString());
   }
-  JSONTEST_ASSERT((keys == std::vector<std::string>{"k1", "k2"}));
-  JSONTEST_ASSERT((values == std::vector<std::string>{"a", "b"}));
+  JSONTEST_ASSERT((keys == std::vector<Json::String>{"k1", "k2"}));
+  JSONTEST_ASSERT((values == std::vector<Json::String>{"a", "b"}));
 
   // Modification through the value reference
   for (const auto& member : j.members()) {
@@ -5117,8 +5185,8 @@ JSONTEST_FIXTURE_LOCAL(IteratorTest, members) {
     keys.push_back(member.name);
     values.push_back(member.value.asString());
   }
-  JSONTEST_ASSERT((keys == std::vector<std::string>{"k1", "k2"}));
-  JSONTEST_ASSERT((values == std::vector<std::string>{"c", "c"}));
+  JSONTEST_ASSERT((keys == std::vector<Json::String>{"k1", "k2"}));
+  JSONTEST_ASSERT((values == std::vector<Json::String>{"c", "c"}));
 }
 #endif
 
@@ -5308,7 +5376,8 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, trailingSlashStarSlashIsUnterminated) {
 #if JSONCPP_CXX_STD_11
 JSONTEST_FIXTURE_LOCAL(ValueTest, insertMoveOfOwnElement) {
   // The moved-from value may be an element of the same array; the shift used
-  // to overwrite it before it was stored (former review-report L5, see UPSTREAM-BACKPORTS.md).
+  // to overwrite it before it was stored (former review-report L5, see
+  // UPSTREAM-BACKPORTS.md).
   Json::Value array;
   array.append("zero");
   array.append("one");
@@ -5347,6 +5416,36 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, insertMoveOfOwnElement) {
   JSONTEST_ASSERT_EQUAL(1, untouched[0].asInt());
 }
 #endif
+
+JSONTEST_FIXTURE_LOCAL(ValueTest, insertCopyOfOwnElement) {
+  // Active in C++03 as well as C++11+: copying an element from the same array
+  // must preserve its value even though shifting moves elements upward.
+  Json::Value array(Json::arrayValue);
+  array.append("zero");
+  array.append("one");
+  array.append("two");
+  JSONTEST_ASSERT(array.insert(0, array[2]));
+  JSONTEST_ASSERT_EQUAL(4u, array.size());
+  JSONTEST_ASSERT_STRING_EQUAL("two", array[0].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("zero", array[1].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("one", array[2].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("two", array[3].asString());
+
+  Json::Value pair(Json::arrayValue);
+  pair.append("x");
+  pair.append("y");
+  JSONTEST_ASSERT(pair.insert(0, pair[1]));
+  JSONTEST_ASSERT_EQUAL(3u, pair.size());
+  JSONTEST_ASSERT_STRING_EQUAL("y", pair[0].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("x", pair[1].asString());
+  JSONTEST_ASSERT_STRING_EQUAL("y", pair[2].asString());
+
+  Json::Value untouched(Json::arrayValue);
+  untouched.append(1);
+  JSONTEST_ASSERT(!untouched.insert(5, untouched[0]));
+  JSONTEST_ASSERT_EQUAL(1u, untouched.size());
+  JSONTEST_ASSERT_EQUAL(1, untouched[0].asInt());
+}
 
 JSONTEST_FIXTURE_LOCAL(ValueTest, pathIndexOverflowIsOutOfRange) {
   // "4294967296" used to wrap around to 0 and address the first element.

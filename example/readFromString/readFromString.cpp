@@ -29,7 +29,11 @@ int main() {
     // terminate the process, so catch here.
     bool ok = false;
     try {
+#if JSONCPP_CXX_STD_11
       std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+#else
+      std::auto_ptr<Json::CharReader> reader(builder.newCharReader());
+#endif
       ok = reader->parse(rawJson.c_str(), rawJson.c_str() + rawJsonLength,
                          &root, &err);
     } catch (const std::exception& e) {
@@ -41,7 +45,7 @@ int main() {
       return EXIT_FAILURE;
     }
   }
-  const std::string name = root["Name"].asString();
+  const Json::String name = root["Name"].asString();
   const int age = root["Age"].asInt();
 
   std::cout << name << std::endl;

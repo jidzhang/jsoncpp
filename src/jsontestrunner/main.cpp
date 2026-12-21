@@ -143,7 +143,11 @@ static int parseAndSaveValueTree(const Json::String& input,
         features.allowDroppedNullPlaceholders_;
     builder.settings_["allowNumericKeys"] = features.allowNumericKeys_;
 
+#if JSONCPP_CXX_STD_11
     std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+#else
+    std::auto_ptr<Json::CharReader> reader(builder.newCharReader());
+#endif
     Json::String errors;
     const bool parsingSuccessful =
         reader->parse(input.data(), input.data() + input.size(), root, &errors);
@@ -333,7 +337,7 @@ int main(int argc, const char* argv[]) {
       return modern_return_code;
     }
 
-    const std::string filename =
+    const Json::String filename =
         opts.path.substr(opts.path.find_last_of("\\/") + 1);
     const bool should_run_legacy = (filename.rfind("legacy_", 0) == 0);
     if (should_run_legacy) {

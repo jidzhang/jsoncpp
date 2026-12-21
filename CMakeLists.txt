@@ -75,6 +75,7 @@ option(JSONCPP_WITH_CMAKE_PACKAGE "Generate and install cmake package files" ON)
 option(JSONCPP_WITH_EXAMPLE "Compile JsonCpp example" OFF)
 option(JSONCPP_WITH_INSTALL "Include JsonCpp header and binaries in the install target" ON)
 option(JSONCPP_STATIC_WINDOWS_RUNTIME "Use static (MT/MTd) Windows runtime" OFF)
+option(JSONCPP_USE_SECURE_MEMORY "Zero memory before freeing (changes Json::String ABI; must match consumers)" OFF)
 option(BUILD_SHARED_LIBS "Build jsoncpp_lib as a shared library." ON)
 option(BUILD_STATIC_LIBS "Build jsoncpp_lib as a static library." ON)
 option(BUILD_OBJECT_LIBS "Build jsoncpp_lib as a object library." ON)
@@ -88,10 +89,6 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib" CACHE PATH "Library output dir.")
     set(CMAKE_PDB_OUTPUT_DIRECTORY     "${CMAKE_BINARY_DIR}/bin" CACHE PATH "PDB (MSVC debug symbol) output dir.")
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" CACHE PATH "Executable/dll output dir.")
-endif()
-
-if(JSONCPP_USE_SECURE_MEMORY)
-    add_definitions("-DJSONCPP_USE_SECURE_MEMORY=1")
 endif()
 
 configure_file("${PROJECT_SOURCE_DIR}/version.in"
@@ -194,9 +191,11 @@ if(JSONCPP_WITH_CMAKE_PACKAGE)
         VERSION ${PROJECT_VERSION}
         COMPATIBILITY SameMajorVersion)
     if(JSONCPP_WITH_INSTALL)
-        install(EXPORT jsoncpp
-            DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/jsoncpp
-            FILE        jsoncpp-targets.cmake)
+        if(BUILD_SHARED_LIBS OR BUILD_STATIC_LIBS OR BUILD_OBJECT_LIBS)
+            install(EXPORT jsoncpp
+                DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/jsoncpp
+                FILE        jsoncpp-targets.cmake)
+        endif()
         install(FILES
             ${CMAKE_CURRENT_BINARY_DIR}/jsoncppConfigVersion.cmake ${CMAKE_CURRENT_BINARY_DIR}/jsoncppConfig.cmake
             ${CMAKE_CURRENT_SOURCE_DIR}/jsoncpp-namespaced-targets.cmake

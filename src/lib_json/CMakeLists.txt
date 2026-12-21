@@ -28,8 +28,10 @@ endif()
 set(JSONCPP_INCLUDE_DIR ../../include)
 
 set(PUBLIC_HEADERS
+    ${JSONCPP_INCLUDE_DIR}/json/allocator.h
     ${JSONCPP_INCLUDE_DIR}/json/config.h
     ${JSONCPP_INCLUDE_DIR}/json/forwards.h
+    ${JSONCPP_INCLUDE_DIR}/json/json.h
     ${JSONCPP_INCLUDE_DIR}/json/json_features.h
     ${JSONCPP_INCLUDE_DIR}/json/value.h
     ${JSONCPP_INCLUDE_DIR}/json/reader.h
@@ -74,7 +76,13 @@ if(BUILD_SHARED_LIBS)
         POSITION_INDEPENDENT_CODE ${BUILD_SHARED_LIBS}
     )
 
-    target_compile_definitions(${SHARED_LIB} PRIVATE JSON_DLL_BUILD)
+    target_compile_definitions(${SHARED_LIB}
+        PRIVATE JSON_DLL_BUILD
+        INTERFACE JSON_DLL
+    )
+    if(JSONCPP_USE_SECURE_MEMORY)
+        target_compile_definitions(${SHARED_LIB} PUBLIC JSONCPP_USE_SECURE_MEMORY=1)
+    endif()
 
     # Set library's runtime search path on OSX
     if(APPLE)
@@ -119,6 +127,9 @@ if(BUILD_STATIC_LIBS)
     if(REQUIRED_FEATURES)
         target_compile_features(${STATIC_LIB} PUBLIC ${REQUIRED_FEATURES})
     endif()
+    if(JSONCPP_USE_SECURE_MEMORY)
+        target_compile_definitions(${STATIC_LIB} PUBLIC JSONCPP_USE_SECURE_MEMORY=1)
+    endif()
 
     target_include_directories(${STATIC_LIB} PUBLIC
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -147,13 +158,18 @@ if(BUILD_OBJECT_LIBS)
     if(REQUIRED_FEATURES)
         target_compile_features(${OBJECT_LIB} PUBLIC ${REQUIRED_FEATURES})
     endif()
+    if(JSONCPP_USE_SECURE_MEMORY)
+        target_compile_definitions(${OBJECT_LIB} PUBLIC JSONCPP_USE_SECURE_MEMORY=1)
+    endif()
 
     target_include_directories(${OBJECT_LIB} PUBLIC
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/${JSONCPP_INCLUDE_DIR}>
     )
 
-    list(APPEND CMAKE_TARGETS ${OBJECT_LIB})
+    if(NOT BUILD_SHARED_LIBS AND NOT BUILD_STATIC_LIBS)
+        list(APPEND CMAKE_TARGETS ${OBJECT_LIB})
+    endif()
 endif()
 
 # Provide the namespaced target for add_subdirectory() / FetchContent consumers,
@@ -166,7 +182,7 @@ if(NOT TARGET JsonCpp::JsonCpp)
     endif()
 endif()
 
-if(JSONCPP_WITH_INSTALL)
+if(JSONCPP_WITH_INSTALL AND CMAKE_TARGETS)
     install(TARGETS ${CMAKE_TARGETS} ${INSTALL_EXPORT}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

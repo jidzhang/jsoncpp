@@ -23,11 +23,11 @@ int main() {
 
   if (shouldUseOldWay) {
     Json::FastWriter writer;
-    const std::string json_file = writer.write(root);
+    const Json::String json_file = writer.write(root);
     std::cout << json_file << std::endl;
   } else {
     Json::StreamWriterBuilder builder;
-    const std::string json_file = Json::writeString(builder, root);
+    const Json::String json_file = Json::writeString(builder, root);
     std::cout << json_file << std::endl;
   }
   return EXIT_SUCCESS;

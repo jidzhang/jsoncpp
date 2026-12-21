@@ -87,11 +87,12 @@ Common CMake options:
 
 | Option | Default | Description |
 |---|---:|---|
-| `BUILD_SHARED_LIBS` | `ON` | Build `jsoncpp_lib` shared library (`PRIVATE JSON_DLL_BUILD` on Windows; does not leak onto `jsoncpp_static`) |
+| `BUILD_SHARED_LIBS` | `ON` | Build `jsoncpp_lib` shared library (`PRIVATE JSON_DLL_BUILD`, `INTERFACE JSON_DLL` on Windows; consumers linking `jsoncpp_lib` do not need to define `JSON_DLL` manually) |
 | `BUILD_STATIC_LIBS` | `ON` | Build `jsoncpp_static` static library (`jsoncpp_static.lib` on MSVC when shared is also `ON`, otherwise `jsoncpp.lib`) |
 | `BUILD_OBJECT_LIBS` | `ON` | Build `jsoncpp_object` object library |
 | `BUILD_WITH_CXX_11` | `ON` | Request C++11 when supported; set `OFF` (or `CMAKE_CXX_STANDARD=98`) for C++03/C++98 builds |
 | `JSONCPP_STATIC_WINDOWS_RUNTIME` | `OFF` | Use static MSVC runtime (`/MT`/`/MTd`) |
+| `JSONCPP_USE_SECURE_MEMORY` | `OFF` | Zero allocated strings before freeing (`PUBLIC` CMake compile definition; changes `Json::String`'s allocator/ABI, so non-CMake consumers must compile with the same definition) |
 | `JSONCPP_WITH_TESTS` | `ON` | Build unit and reader/writer tests |
 | `JSONCPP_WITH_POST_BUILD_UNITTEST` | `ON` | Run `jsoncpp_test` as a post-build step |
 | `JSONCPP_WITH_EXAMPLE` | `OFF` | Build the 4 examples under `example/` |
@@ -153,6 +154,12 @@ Windows verification scripts in the repository root:
 - `run_test_oldgcc.bat` -- MinGW GCC 4.7.1, 4.8.1, and 12.2.0 (i686) across C++98/C++11/C++17.
 - `run_test_extra.bat` -- `JSON_NO_INT64` and i686 x87/SSE2 bit-exact float parse gates.
 - `run_bench.bat` -- large-document + small-payload (with allocation tracking) microbenchmarks.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs Linux GCC CMake builds across
+C++98/11/17/20 (including `JSONCPP_USE_SECURE_MEMORY=ON`, `JSON_USE_EXCEPTION=0`,
+`JSON_NO_INT64`, install/package checks, and generated-tree builds), plus a
+Windows MSVC matrix covering shared/static, Debug/Release, examples, and
+`JSONCPP_STATIC_WINDOWS_RUNTIME`.
 
 ## Documentation
 

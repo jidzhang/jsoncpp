@@ -126,7 +126,8 @@ extern JSON_API int msvc_pre1900_c99_snprintf(char* outBuf, size_t size,
 #define JSONCPP_DEPRECATED(message)
 #endif // if !defined(JSONCPP_DEPRECATED)
 
-#if defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 6))
+#if !defined(JSON_NO_INT64) &&                                             \
+    (defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 6)))
 #define JSON_USE_INT64_DOUBLE_CONVERSION 1
 #endif
 

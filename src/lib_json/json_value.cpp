@@ -160,18 +160,23 @@ inline static void decodePrefixedString(bool isPrefixed, char const* prefixed,
  * duplicateStringValue()/duplicateAndPrefixStringValue().
  */
 #if JSONCPP_USING_SECURE_MEMORY
+static inline void secureZeroMemory(void* ptr, size_t size) {
+  volatile unsigned char* vp = static_cast<volatile unsigned char*>(ptr);
+  for (size_t i = 0; i < size; ++i)
+    vp[i] = 0;
+}
 static inline void releasePrefixedStringValue(char* value) {
   unsigned length = 0;
   char const* valueDecoded;
   decodePrefixedString(true, value, &length, &valueDecoded);
   size_t const size = sizeof(unsigned) + length + 1U;
-  memset(value, 0, size);
+  secureZeroMemory(value, size);
   free(value);
 }
 static inline void releaseStringValue(char* value, unsigned length) {
   // length==0 => we allocated the strings memory
   size_t size = (length == 0) ? strlen(value) : length;
-  memset(value, 0, size);
+  secureZeroMemory(value, size);
   free(value);
 }
 #else  // !JSONCPP_USING_SECURE_MEMORY
@@ -290,6 +295,8 @@ Value::CZString& Value::CZString::operator=(const CZString& other) {
 }
 #if JSONCPP_CXX_STD_11
 Value::CZString& Value::CZString::operator=(CZString&& other) JSONCPP_NOEXCEPT {
+  if (this == &other)
+    return *this;
   if (cstr_ && u_.storage_.policy_ == duplicate)
     releaseStringValue(const_cast<char*>(cstr_), u_.storage_.length_ + 1U);
   cstr_ = other.cstr_;
@@ -522,7 +529,22 @@ bool Value::operator<(const Value& other) const {
     size_t otherSize = other.value_.map_->size();
     if (thisSize != otherSize)
       return thisSize < otherSize;
-    return (*value_.map_) < (*other.value_.map_);
+    // Compare explicitly instead of std::map::operator<: under C++20 that
+    // uses the synthesized pair<=> path, and Value's implicit operator bool
+    // makes pair<=> compare booleans rather than Json::Value values.
+    ObjectValues::const_iterator it = value_.map_->begin();
+    ObjectValues::const_iterator otherIt = other.value_.map_->begin();
+    for (; it != value_.map_->end(); ++it, ++otherIt) {
+      if (it->first < otherIt->first)
+        return true;
+      if (otherIt->first < it->first)
+        return false;
+      if (it->second < otherIt->second)
+        return true;
+      if (otherIt->second < it->second)
+        return false;
+    }
+    return false;
   }
   default:
     JSON_ASSERT_UNREACHABLE;
@@ -1341,6 +1363,13 @@ bool Value::insert(ArrayIndex index, Value&& newValue) {
 }
 #else
 bool Value::insert(ArrayIndex index, const Value& newValue) {
+  // Copy before shifting: newValue may alias an element of *this that the
+  // shift overwrites (the C++11 const-ref overload already copies via
+  // Value(newValue)).
+  if ((type() == nullValue || type() == arrayValue) && index <= size()) {
+    Value copy(newValue);
+    return insertArrayValue(*this, index, copy);
+  }
   return insertArrayValue(*this, index, newValue);
 }
 #endif
