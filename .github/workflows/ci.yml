@@ -33,7 +33,7 @@ jobs:
             cxx11: 'ON'
             secure: 'OFF'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: |
@@ -116,7 +116,7 @@ jobs:
             secure: 'ON'
             mt: 'OFF'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: >
@@ -146,7 +146,7 @@ jobs:
     name: Generated trees (dist / src-flat)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generate and verify copies
         run: |
