@@ -32,9 +32,11 @@ Key differences from upstream:
   `1.`, `1e+`) and malformed UTF-16 surrogate pairs, fixes `asInt64`/`asUInt64`
   boundary checks and `Path::make` type-mismatch safety. See
   [UPSTREAM-BACKPORTS.md](UPSTREAM-BACKPORTS.md).
-- **Optimized parse & write hot paths**: 1.9x-2.9x faster than upstream
-  `master` (up to 4.4x on serialization and ~5x on small-payload writes) with
-  up to 61% fewer parse allocations.
+- **Optimized parse & write hot paths**: 1.96x-2.40x higher
+  [nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark)
+  GeoMean throughput than latest upstream `master` (2.01x-2.69x over release
+  `1.9.8`; up to 3.4x / 4.2x on individual datasets) with up to 61% fewer parse
+  allocations and identical conformance (see [Benchmarks](#benchmarks)).
 
 ## Using JsonCpp in your project
 
@@ -192,31 +194,57 @@ Upstream API reference (Doxygen):
 
 ## Benchmarks
 
-Re-measured 2026-12-05 with [miloyip/nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark) on Windows x64 (MSVC 2019 `/O2 /MT /std:c++17`) across its three standard datasets (`canada.json` 2.15 MB, `citm_catalog.json` 1.65 MB, `twitter.json` 0.60 MB). The upstream baseline is jsoncpp `master` at commit `93acc7b` (2026-10-26; `version.h` reports 1.10.0 as the in-development version -- the latest published upstream release is 1.9.8, which measures the same as `master`). All libraries are built by the same compiler in one session and interleaved over 8 ABBA rounds (each suite reports the min of 10 trials, as in the original benchmark); round aggregation uses a median-anchored outlier filter, and a RapidJSON reference test present in every binary anchors clock stability (cross-binary delta < 2%). Absolute MB/s vary with machine state -- the interleaved fork-vs-master ratio is the primary comparison.
+Re-measured **2026-12-22** with [miloyip/nativejson-benchmark](https://github.com/miloyip/nativejson-benchmark) on Windows 10 x64 (Intel Core i7-13700K, MSVC 2019 `cl 19.29`, `/O2 /MT /std:c++17 /DNDEBUG`, `USE_MEMORYSTAT=0` for speed) across the suite's three standard datasets (`canada.json` 2.25 MB, `citm_catalog.json` 1.73 MB, `twitter.json` 0.63 MB).
+
+To compare three JsonCpp versions head-to-head without symbol collisions, each is built into its own binary using the same adapter (`CharReaderBuilder::strictMode` for parsing, `StreamWriterBuilder` for writing):
+
+- **This fork** at library commit `a9daf67`
+- **Upstream `master`** at `b4599d3` (2026-12-22; `version.h` reports the in-development version 1.10.0)
+- **Upstream release `1.9.8`** at `8519b83` (latest published upstream release tag)
+
+Third-party libraries (`yyjson`, `RapidJSON`, `nlohmann/json`, `cJSON`) are built into the fork binary and measured alongside it. Pure-speed numbers come from **9 Latin-square-balanced interleaved rounds** across the three JsonCpp binaries (rounds run in rotating orders so each occupies every position equally). Per round the suite reports the min of 10 trials; round aggregation discards rounds outside `[0.75x, 1.25x]` of the 9-round median and takes the median of the remaining rounds. Throughput is file size in MiB divided by seconds (`/ 1048576`), labelled MB/s for consistency with the benchmark harness. Absolute numbers vary with CPU frequency state, so the interleaved fork-vs-upstream ratios are the primary comparison.
 
 ### Throughput (GeoMean MB/s, median ms for `canada` / `citm` / `twitter`)
 
 | Library | Parse | Stringify | Prettify | Statistics |
 |---|---:|---:|---:|---:|
-| **JsonCpp (this fork)** | **155.2 MB/s** (`39.76 / 5.86 / 2.44 ms`) | **353.1 MB/s** (`34.75 / 1.28 / 1.08 ms`) | **243.0 MB/s** (`39.63 / 2.53 / 1.48 ms`) | **1925.9 MB/s** (`2.26 / 0.43 / 0.31 ms`) |
-| JsonCpp (upstream `master`) | 80.0 MB/s (`116.01 / 8.59 / 4.17 ms`) | 124.0 MB/s (`48.54 / 5.60 / 4.11 ms`) | 95.1 MB/s (`60.13 / 8.40 / 4.90 ms`) | 1651.1 MB/s (`3.14 / 0.55 / 0.27 ms`) |
-| cJSON | 138.3 MB/s (`116.59 / 3.77 / 1.83 ms`) | 309.3 MB/s (`63.02 / 1.31 / 0.87 ms`) | 276.9 MB/s (`63.10 / 1.52 / 1.05 ms`) | 4995.8 MB/s |
-| nlohmann/json | 416.6 MB/s (`6.37 / 2.92 / 1.58 ms`) | 1846.6 MB/s (`4.91 / 0.33 / 0.21 ms`) | 950.8 MB/s (`9.53 / 1.04 / 0.25 ms`) | 5389.9 MB/s |
-| RapidJSON | 778.7 MB/s (`3.44 / 1.31 / 1.00 ms`) | 1006.5 MB/s (`7.15 / 0.57 / 0.52 ms`) | 643.8 MB/s (`11.13 / 1.14 / 0.63 ms`) | 14965.8 MB/s |
-| yyjson | 2264.4 MB/s (`1.84 / 0.66 / 0.15 ms`) | 3697.1 MB/s (`1.94 / 0.21 / 0.10 ms`) | 1799.3 MB/s (`5.80 / 0.45 / 0.14 ms`) | 13186.6 MB/s |
+| **JsonCpp (this fork, `a9daf67`)** | **167.2 MB/s** (`36.55 / 5.37 / 2.32 ms`) | **363.4 MB/s** (`33.11 / 1.18 / 1.14 ms`) | **262.6 MB/s** (`37.73 / 2.08 / 1.50 ms`) | **2401.8 MB/s** (`1.58 / 0.42 / 0.23 ms`) |
+| JsonCpp (upstream `master`, `b4599d3`) | 85.5 MB/s (`109.95 / 7.91 / 3.92 ms`) | 152.4 MB/s (`46.80 / 3.96 / 3.25 ms`) | 109.5 MB/s (`57.97 / 6.76 / 4.14 ms`) | 1906.1 MB/s (`2.26 / 0.52 / 0.26 ms`) |
+| JsonCpp (release `1.9.8`) | 83.4 MB/s (`110.16 / 8.28 / 4.03 ms`) | 135.2 MB/s (`46.43 / 4.90 / 3.79 ms`) | 100.4 MB/s (`57.20 / 7.83 / 4.70 ms`) | 1833.6 MB/s (`2.41 / 0.54 / 0.26 ms`) |
+| cJSON | 243.1 MB/s (`24.30 / 3.53 / 1.73 ms`) | 322.4 MB/s (`60.69 / 1.24 / 0.85 ms`) | 288.6 MB/s (`60.70 / 1.47 / 0.99 ms`) | 5150.7 MB/s (`0.61 / 0.18 / 0.14 ms`) |
+| nlohmann/json | 425.7 MB/s (`6.23 / 2.89 / 1.53 ms`) | 1926.3 MB/s (`4.69 / 0.31 / 0.20 ms`) | 994.2 MB/s (`8.91 / 1.00 / 0.24 ms`) | 5542.3 MB/s (`0.64 / 0.26 / 0.08 ms`) |
+| RapidJSON | 793.1 MB/s (`3.37 / 1.30 / 0.98 ms`) | 1029.2 MB/s (`6.88 / 0.54 / 0.53 ms`) | 592.4 MB/s (`10.63 / 1.12 / 0.86 ms`) | 15039.6 MB/s (`0.24 / 0.08 / 0.03 ms`) |
+| yyjson | 2282.0 MB/s (`1.78 / 0.68 / 0.15 ms`) | 3728.9 MB/s (`1.90 / 0.22 / 0.10 ms`) | 1832.8 MB/s (`5.46 / 0.45 / 0.14 ms`) | 12578.1 MB/s (`0.33 / 0.10 / 0.03 ms`) |
+
+**Fork throughput vs upstream baselines** (GeoMean ratio, with best per-dataset ms ratio in parentheses):
+
+| Operation | Fork vs `master` (`b4599d3`) | Fork vs release `1.9.8` |
+|---|---:|---:|
+| Parse | **1.96x** (up to 3.01x) | **2.01x** (up to 3.01x) |
+| Stringify | **2.38x** (up to 3.36x on `citm_catalog`) | **2.69x** (up to 4.15x on `citm_catalog`) |
+| Prettify | **2.40x** (up to 3.26x on `citm_catalog`) | **2.62x** (up to 3.77x on `citm_catalog`) |
+| Statistics | **1.26x** | **1.31x** |
 
 ### Conformance & DOM Memory
 
+Conformance below is scored with the harness's strict-mode adapter (`strictMode`), so it is stricter than JsonCpp's default parsing mode. Memory is peak DOM allocation (in MiB, labelled MB in both tables) with parse heap allocation count in parentheses. The fork binary passes `--verify-only` (statistics match RapidJSON reference values on all three datasets), as do both upstream JsonCpp binaries.
+
 | Library | Conformance | `canada.json` DOM (allocs) | `citm_catalog.json` DOM (allocs) | `twitter.json` DOM (allocs) |
 |---|---:|---:|---:|---:|
-| **JsonCpp (this fork)** | **127 / 136** | 19.59 MB (**279k**) | 5.29 MB (**81k**) | 1.40 MB (**19k**) |
-| JsonCpp (upstream `master`) | 127 / 136 | 19.59 MB (721k) | 5.29 MB (82k) | 1.40 MB (22k) |
-| cJSON | 123 / 136 | 10.20 MB (278k) | 2.57 MB (79k) | 1.23 MB (34k) |
-| nlohmann/json | 135 / 136 | 4.09 MB (113k) | 3.46 MB (62k) | 1.64 MB (29k) |
+| **JsonCpp (this fork, `a9daf67`)** | **127 / 136** | 19.59 MB (**279,299**) | 5.29 MB (**80,577**) | 1.40 MB (**18,567**) |
+| JsonCpp (upstream `master`, `b4599d3`) | 127 / 136 | 19.59 MB (721,427) | 5.29 MB (81,938) | 1.40 MB (22,392) |
+| JsonCpp (release `1.9.8`) | 127 / 136 | 19.59 MB (721,426) | 5.29 MB (81,937) | 1.40 MB (22,391) |
+| cJSON | 123 / 136 | 10.20 MB (278,318) | 2.57 MB (78,775) | 1.23 MB (34,123) |
+| nlohmann/json | 135 / 136 | 4.09 MB (112,502) | 3.46 MB (62,054) | 1.64 MB (29,024) |
 | RapidJSON (default) | 117 / 136 | 3.02 MB (62) | 1.07 MB (30) | 0.76 MB (26) |
 | yyjson | 136 / 136 | 7.87 MB (3) | 3.29 MB (3) | 1.20 MB (3) |
 
-Compared to upstream JsonCpp `master`, this fork delivers **1.94x** parse, **2.85x** compact stringify (**4.36x** on `citm_catalog.json`), and **2.56x** prettify throughput while cutting parse-time heap allocations by up to **61%** (`canada.json`) with identical conformance (`127/136`). Remaining gaps versus `nlohmann/json`, `RapidJSON`, and `yyjson` stem from preserving JsonCpp's `std::map`-backed array storage and `snprintf("%.17g")` float formatting for ABI/compatibility reasons.
+Summary for choosing this fork:
+
+- **Faster than every JsonCpp upstream baseline on every operation**: 1.96x-2.40x GeoMean throughput over latest `master` (`b4599d3`) and 2.01x-2.69x over release `1.9.8` (up to 3.36x and 4.15x on individual datasets), beating `cJSON` on Stringify (363 vs 322 MB/s). Note that recent upstream `master` commits (`93acc7b` -> `b4599d3`) already improved upstream Stringify by ~12% over release `1.9.8`, so this fork's lead is measured against a moving, actively maintained target.
+- **Same compatibility and conformance**: identical strict-mode conformance score and identical failing cases (`127/136`) across all three JsonCpp versions, and identical public API/CMake targets to upstream `master` while also building as C++03.
+- **Substantially fewer parser heap allocations** on numeric-heavy input (61% fewer on `canada.json`: 279,299 vs 721,426), at the same DOM peak/resident memory footprint as upstream (19.59 / 5.29 / 1.40 MB).
+- **Honest context on other libraries**: C libraries such as `yyjson` and `RapidJSON` are still several times faster at raw parsing and use much less DOM memory (and allocate from arenas/pools rather than per-node). Remaining gaps versus `nlohmann/json`, `RapidJSON`, and `yyjson` stem from preserving JsonCpp's `std::map`-backed object storage and `snprintf("%.17g")` float formatting for ABI and formatting compatibility. For in-repo microbenchmarks of large documents and small payloads (with allocation stats), run `run_bench.bat`.
 
 ## License
 
