@@ -871,9 +871,9 @@ bool Reader::decodeNumber(Token& token, Value& decoded) {
     Char c = *current++;
     if (c < '0' || c > '9') {
       if (!isValidJsonNumber(token.start_, token.end_))
-        return addError(
-            "'" + String(token.start_, token.end_) + "' is not a number.",
-            token);
+        return addError("'" + String(token.start_, token.end_) +
+                            "' is not a number.",
+                        token);
       return decodeDouble(token, decoded);
     }
     Value::UInt digit(static_cast<Value::UInt>(c - '0'));
@@ -881,9 +881,9 @@ bool Reader::decodeNumber(Token& token, Value& decoded) {
       if (value > threshold || current != token.end_ ||
           digit > maxIntegerValue % 10) {
         if (!isValidJsonNumber(token.start_, token.end_))
-          return addError(
-              "'" + String(token.start_, token.end_) + "' is not a number.",
-              token);
+          return addError("'" + String(token.start_, token.end_) +
+                              "' is not a number.",
+                          token);
         return decodeDouble(token, decoded);
       }
     }
@@ -951,12 +951,14 @@ bool Reader::decodeString(Token& token, String& decoded) {
     Char c = *current++;
     if (c == quote) {
       if (current - 1 > chunkStart)
-        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+        decoded.append(chunkStart,
+                       static_cast<size_t>((current - 1) - chunkStart));
       return true;
     }
     if (c == '\\') {
       if (current - 1 > chunkStart)
-        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+        decoded.append(chunkStart,
+                       static_cast<size_t>((current - 1) - chunkStart));
       if (current == end)
         return addError("Empty escape sequence in string", token, current);
       Char escape = *current++;
@@ -1022,9 +1024,8 @@ bool Reader::decodeUnicodeCodePoint(Token& token, Location& current,
         // this check "\uD800\u0041" silently produced a wrong code point and
         // a lone low surrogate was emitted as invalid UTF-8 (CESU-8).
         if (surrogatePair < 0xDC00 || surrogatePair > 0xDFFF)
-          return addError(
-              "invalid low surrogate in unicode surrogate pair", token,
-              current);
+          return addError("invalid low surrogate in unicode surrogate pair",
+                          token, current);
         unicode = 0x10000 + ((unicode & 0x3FF) << 10) + (surrogatePair & 0x3FF);
       } else
         return false;
@@ -1128,7 +1129,7 @@ void Reader::getLocationLineAndColumn(Location location, int& line,
 String Reader::getLocationLineAndColumn(Location location) const {
   int line, column;
   getLocationLineAndColumn(location, line, column);
-  char buffer[18 + 16 + 16 + 1] = { 0 };
+  char buffer[18 + 16 + 16 + 1] = {0};
   jsoncpp_snprintf(buffer, sizeof(buffer), "Line %d, Column %d", line, column);
   return buffer;
 }
@@ -1266,8 +1267,9 @@ private:
 
   class Token {
   public:
-    Token() : type_(tokenError), start_(JSONCPP_NULL), end_(JSONCPP_NULL),
-              hasEscape_(false) {}
+    Token()
+        : type_(tokenError), start_(JSONCPP_NULL), end_(JSONCPP_NULL),
+          hasEscape_(false) {}
     TokenType type_;
     Location start_;
     Location end_;
@@ -1357,9 +1359,8 @@ bool OurReader::containsNewLine(OurReader::Location begin,
 OurReader::OurReader(OurFeatures const& features)
     : nodes_(), errors_(), begin_(JSONCPP_NULL), end_(JSONCPP_NULL),
       current_(JSONCPP_NULL), lastValueEnd_(JSONCPP_NULL),
-      lastValue_(JSONCPP_NULL), lastValueHasAComment_(false),
-      commentsBefore_(), decodeScratch_(),
-      features_(features), collectComments_(false) {}
+      lastValue_(JSONCPP_NULL), lastValueHasAComment_(false), commentsBefore_(),
+      decodeScratch_(), features_(features), collectComments_(false) {}
 
 bool OurReader::parse(const char* beginDoc, const char* endDoc, Value& root,
                       bool collectComments) {
@@ -2061,9 +2062,9 @@ bool OurReader::decodeNumber(Token& token, Value& decoded) {
     Char c = *current++;
     if (c < '0' || c > '9') {
       if (!isValidJsonNumber(token.start_, token.end_))
-        return addError(
-            "'" + String(token.start_, token.end_) + "' is not a number.",
-            token);
+        return addError("'" + String(token.start_, token.end_) +
+                            "' is not a number.",
+                        token);
       return decodeDouble(token, decoded);
     }
 
@@ -2072,9 +2073,9 @@ bool OurReader::decodeNumber(Token& token, Value& decoded) {
       if (value > threshold || current != token.end_ ||
           digit > max_last_digit) {
         if (!isValidJsonNumber(token.start_, token.end_))
-          return addError(
-              "'" + String(token.start_, token.end_) + "' is not a number.",
-              token);
+          return addError("'" + String(token.start_, token.end_) +
+                              "' is not a number.",
+                          token);
         return decodeDouble(token, decoded);
       }
     }
@@ -2145,12 +2146,14 @@ bool OurReader::decodeString(Token& token, String& decoded) {
     Char c = *current++;
     if (c == quote) {
       if (current - 1 > chunkStart)
-        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+        decoded.append(chunkStart,
+                       static_cast<size_t>((current - 1) - chunkStart));
       return true;
     }
     if (c == '\\') {
       if (current - 1 > chunkStart)
-        decoded.append(chunkStart, static_cast<size_t>((current - 1) - chunkStart));
+        decoded.append(chunkStart,
+                       static_cast<size_t>((current - 1) - chunkStart));
       if (current == end)
         return addError("Empty escape sequence in string", token, current);
       Char escape = *current++;
@@ -2216,9 +2219,8 @@ bool OurReader::decodeUnicodeCodePoint(Token& token, Location& current,
         // this check "\uD800\u0041" silently produced a wrong code point and
         // a lone low surrogate was emitted as invalid UTF-8 (CESU-8).
         if (surrogatePair < 0xDC00 || surrogatePair > 0xDFFF)
-          return addError(
-              "invalid low surrogate in unicode surrogate pair", token,
-              current);
+          return addError("invalid low surrogate in unicode surrogate pair",
+                          token, current);
         unicode = 0x10000 + ((unicode & 0x3FF) << 10) + (surrogatePair & 0x3FF);
       } else
         return false;
@@ -2322,7 +2324,7 @@ void OurReader::getLocationLineAndColumn(Location location, int& line,
 String OurReader::getLocationLineAndColumn(Location location) const {
   int line, column;
   getLocationLineAndColumn(location, line, column);
-  char buffer[18 + 16 + 16 + 1] = { 0 };
+  char buffer[18 + 16 + 16 + 1] = {0};
   jsoncpp_snprintf(buffer, sizeof(buffer), "Line %d, Column %d", line, column);
   return buffer;
 }

@@ -24,6 +24,10 @@ jobs:
             std: '11'
             cxx11: 'ON'
             secure: 'OFF'
+          - name: C++14-secure
+            std: '14'
+            cxx11: 'ON'
+            secure: 'ON'
           - name: C++17-secure
             std: '17'
             cxx11: 'ON'
@@ -87,6 +91,23 @@ jobs:
           grep -q 'JSONCPP_USE_SECURE_MEMORY=1' "$targets"
           test -z "$(find "$PWD/install" \( -name '*.obj' -o -name '*.o' \) | head -n 1)"
 
+  format:
+    name: Code formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install clang-format 18.1.8
+        run: |
+          python3 -m venv .format-venv
+          .format-venv/bin/pip install clang-format==18.1.8
+          echo "$PWD/.format-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Check formatting
+        run: |
+          clang-format --version
+          bash reformat.sh --check
+
   windows:
     name: Windows MSVC / ${{ matrix.name }}
     runs-on: windows-latest
@@ -107,6 +128,13 @@ jobs:
             config: Debug
             example: 'ON'
             secure: 'OFF'
+            mt: 'ON'
+          - name: static-secure-C++14
+            shared: 'OFF'
+            std: '14'
+            config: Debug
+            example: 'ON'
+            secure: 'ON'
             mt: 'ON'
           - name: shared-secure-C++17
             shared: 'ON'
@@ -141,6 +169,153 @@ jobs:
           cmake -S . -B build-noexc -A x64 -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF -DJSONCPP_WITH_TESTS=ON -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF "-DCMAKE_CXX_FLAGS=/EHsc /DJSON_USE_EXCEPTION=0"
           cmake --build build-noexc --config Release --parallel
           ctest --test-dir build-noexc -C Release --output-on-failure
+
+  sanitizers:
+    name: Linux sanitizers / ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC ASan+UBSan
+            cc: gcc
+            cxx: g++
+          - name: Clang ASan+UBSan
+            cc: clang
+            cxx: clang++
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      SANITIZER_FLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Clang
+        if: matrix.cxx == 'clang++'
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="$SANITIZER_FLAGS" \
+            -DCMAKE_EXE_LINKER_FLAGS="$SANITIZER_FLAGS" \
+            -DCMAKE_SHARED_LINKER_FLAGS="$SANITIZER_FLAGS" \
+            -DJSONCPP_WITH_EXAMPLE=ON \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+
+      - name: Build
+        run: cmake --build build-san --parallel
+
+      - name: Test
+        run: ctest --test-dir build-san --output-on-failure
+
+      - name: Configure no-exception build
+        if: matrix.cxx == 'clang++'
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build-san-noexc -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="$SANITIZER_FLAGS -DJSON_USE_EXCEPTION=0" \
+            -DCMAKE_EXE_LINKER_FLAGS="$SANITIZER_FLAGS" \
+            -DCMAKE_SHARED_LINKER_FLAGS="$SANITIZER_FLAGS" \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+
+      - name: Build and test no-exception
+        if: matrix.cxx == 'clang++'
+        run: |
+          cmake --build build-san-noexc --parallel
+          ctest --test-dir build-san-noexc --output-on-failure
+
+  fuzz:
+    name: Linux libFuzzer / 60s
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF \
+            -DJSONCPP_WITH_FUZZER=ON
+
+      - name: Build fuzzer
+        run: cmake --build build-fuzz --target jsoncpp_fuzzer --parallel
+
+      - name: Build corpus
+        run: python3 -B test/make_fuzz_corpus.py fuzz-corpus test
+
+      - name: Fuzz
+        run: >-
+          ./build-fuzz/bin/jsoncpp_fuzzer fuzz-corpus
+          -max_total_time=60 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+
+      - name: Upload fuzz artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: |
+            crash-*
+            timeout-*
+            oom-*
+            leak-*
+
+  coverage:
+    name: Linux coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install gcovr
+        run: sudo apt-get update && sudo apt-get install -y gcovr
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-cov -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="--coverage -O0" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage" \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+
+      - name: Build
+        run: cmake --build build-cov --parallel
+
+      - name: Test
+        run: ctest --test-dir build-cov --output-on-failure
+
+      - name: Coverage report
+        run: |
+          gcovr --root . --filter 'src/lib_json/' --filter 'include/json/' \
+            --xml-pretty --output coverage.xml --print-summary build-cov
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml
 
   generated-trees:
     name: Generated trees (dist / src-flat)

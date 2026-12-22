@@ -15,13 +15,40 @@ namespace Json {
 class Exception;
 }
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  Json::CharReaderBuilder builder;
+static void exerciseWriter(const Json::Value& root, uint32_t hash_settings) {
+  Json::StreamWriterBuilder writer;
+  writer.settings_["emitUTF8"] = (hash_settings & (1u << 12)) != 0u;
+  writer.settings_["useSpecialFloats"] = (hash_settings & (1u << 13)) != 0u;
+  writer.settings_["commentStyle"] =
+      (hash_settings & (1u << 14)) != 0u ? "All" : "None";
+  writer.settings_["indentation"] =
+      (hash_settings & (1u << 15)) != 0u ? "\t" : "";
+  writer.settings_["enableYAMLCompatibility"] =
+      (hash_settings & (1u << 26)) != 0u;
+  writer.settings_["dropNullPlaceholders"] = (hash_settings & (1u << 27)) != 0u;
+  // Bits 28..31 select precision: 0 keeps the default (17, maxRealPrecision),
+  // 1..15 map directly. precisionType uses a decorrelated high bit of a hash
+  // mix of the header so it is not coupled to any single reader switch bit.
+  const uint32_t precisionCode = (hash_settings >> 28) & 0xFu;
+  writer.settings_["precision"] = precisionCode == 0u ? 17u : precisionCode;
+  writer.settings_["precisionType"] =
+      ((hash_settings * 2654435761u) >> 31) != 0u ? "decimal" : "significant";
+#if JSON_USE_EXCEPTION
+  try {
+#endif
+    (void)Json::writeString(writer, root);
+#if JSON_USE_EXCEPTION
+  } catch (Json::Exception const&) {
+  }
+#endif
+}
 
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size < sizeof(uint32_t)) {
     return 0;
   }
 
+  Json::CharReaderBuilder builder;
   const uint32_t hash_settings = static_cast<uint32_t>(data[0]) |
                                  (static_cast<uint32_t>(data[1]) << 8) |
                                  (static_cast<uint32_t>(data[2]) << 16) |
@@ -58,15 +85,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Json::CharReader* reader(builder.newCharReader());
   Json::Value root;
   const char* data_str = reinterpret_cast<const char*>(data);
+  bool parsed = false;
 #if JSON_USE_EXCEPTION
   try {
-    reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
+    parsed = reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
   } catch (Json::Exception const&) {
   }
 #else
-  reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
+  parsed = reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
 #endif
   delete reader;
+  if (parsed)
+    exerciseWriter(root, hash_settings);
   // Whether it succeeded or not doesn't matter.
   return 0;
 }

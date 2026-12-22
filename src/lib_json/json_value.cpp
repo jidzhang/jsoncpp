@@ -248,8 +248,7 @@ Value::CZString::CZString(char const* str, unsigned length,
 
 Value::CZString::CZString(const CZString& other) {
   cstr_ =
-      (other.u_.storage_.policy_ != noDuplication &&
-               other.cstr_ != JSONCPP_NULL
+      (other.u_.storage_.policy_ != noDuplication && other.cstr_ != JSONCPP_NULL
            ? duplicateStringValue(other.cstr_, other.u_.storage_.length_)
            : other.cstr_);
   u_.storage_.policy_ =
@@ -1314,7 +1313,8 @@ Value& Value::append(const Value& value) {
     *this = Value(arrayValue);
   }
   return this->value_.map_
-      ->insert(value_.map_->end(), ObjectValues::value_type(CZString(size()), value))
+      ->insert(value_.map_->end(),
+               ObjectValues::value_type(CZString(size()), value))
       ->second;
 }
 #endif
@@ -1756,11 +1756,12 @@ void Path::makePath(const String& path, const InArgs& in) {
         addPathInArg(path, in, itInArg, PathArgument::kindIndex);
       else {
         ArrayIndex index = 0;
-        for (; current != end && *current >= '0' && *current <= '9'; ++current) {
+        for (; current != end && *current >= '0' && *current <= '9';
+             ++current) {
           ArrayIndex const digit = ArrayIndex(*current - '0');
-          // A wrap-around would silently address another element ("[4294967296]"
-          // used to resolve to element 0). Saturate instead, so the path
-          // fails to resolve like any other out-of-range index; once
+          // A wrap-around would silently address another element
+          // ("[4294967296]" used to resolve to element 0). Saturate instead, so
+          // the path fails to resolve like any other out-of-range index; once
           // saturated the test stays true for every further digit.
           if (index > (kPathIndexOverflow - digit) / 10u)
             index = kPathIndexOverflow;

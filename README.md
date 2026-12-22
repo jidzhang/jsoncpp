@@ -95,6 +95,7 @@ Common CMake options:
 | `JSONCPP_USE_SECURE_MEMORY` | `OFF` | Zero allocated strings before freeing (`PUBLIC` CMake compile definition; changes `Json::String`'s allocator/ABI, so non-CMake consumers must compile with the same definition) |
 | `JSONCPP_WITH_TESTS` | `ON` | Build unit and reader/writer tests |
 | `JSONCPP_WITH_POST_BUILD_UNITTEST` | `ON` | Run `jsoncpp_test` as a post-build step |
+| `JSONCPP_WITH_FUZZER` | `OFF` | Build `jsoncpp_fuzzer` (libFuzzer harness; requires upstream Clang — not AppleClang — and `JSONCPP_WITH_TESTS=ON`; also pass `-DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link,address,undefined` so the library itself is instrumented) |
 | `JSONCPP_WITH_EXAMPLE` | `OFF` | Build the 4 examples under `example/` |
 | `JSONCPP_WITH_INSTALL` | `ON` | Include headers, libraries, CMake package, and `.pc` file in install target |
 
@@ -163,13 +164,26 @@ Windows verification scripts in the repository root:
 - `run_test_oldgcc.bat` -- MinGW GCC 4.7.1, 4.8.1, and 12.2.0 (i686) across C++98/C++11/C++17, plus a C++98 `JSON_USE_EXCEPTION=0` unit-test run per toolchain.
 - `run_test_extra.bat` -- `JSON_NO_INT64` and i686 x87/SSE2 bit-exact float parse gates.
 - `run_bench.bat` -- large-document + small-payload (with allocation tracking) microbenchmarks.
+- `reformat.sh` -- run `clang-format` over `src/` and `include/`; `reformat.sh --check` verifies formatting without editing (POSIX `sh` and Bash both work; other arguments exit non-zero; the CI `format` job runs `bash reformat.sh --check`).
+- `test/rundifferential.py` -- differential test against Python's `json` module over
+  `test/data`, `test/jsonchecker`, and deterministic generated documents; registered
+  as the CTest `jsoncpp_differential` test (the unit suite also includes deterministic
+  random round-trip and mutation property tests in `PropertyTest`).
+- `test/make_fuzz_corpus.py` -- prefixes fixture files with the settings header for
+  `src/test_lib_json/fuzz.cpp`; build the harness with upstream Clang (on macOS
+  install Homebrew/LLVM Clang rather than AppleClang) and
+  `-DJSONCPP_WITH_FUZZER=ON` (instrument the library itself with global
+  `-DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link,address,undefined` and matching
+  linker flags; CMake warns if these are omitted).
 
 GitHub Actions (`.github/workflows/ci.yml`) runs Linux GCC CMake builds across
-C++98/11/17/20 (including `JSONCPP_USE_SECURE_MEMORY=ON`, full CTest runs with
+C++98/11/14/17/20 (including `JSONCPP_USE_SECURE_MEMORY=ON`, full CTest runs with
 `JSON_USE_EXCEPTION=0`, a `JSON_NO_INT64` compile gate, install/package checks,
 and generated-tree builds), plus a Windows MSVC matrix covering
 shared/static, Debug/Release, examples, `JSONCPP_STATIC_WINDOWS_RUNTIME`, and
-Release CTest runs with `JSON_USE_EXCEPTION=0`.
+Release CTest runs with `JSON_USE_EXCEPTION=0`. Additional Linux jobs run GCC and
+Clang ASan+UBSan CTest suites (including a no-exception sanitizer build), a
+60-second libFuzzer run seeded from the fixtures, and a coverage report job.
 
 ## Documentation
 

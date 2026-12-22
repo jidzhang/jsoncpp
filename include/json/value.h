@@ -364,7 +364,8 @@ private:
       StringStorage storage_;
     };
 
-    mutable char const* cstr_; // actually, a prefixed string, unless policy is noDup
+    mutable char const*
+        cstr_; // actually, a prefixed string, unless policy is noDup
     mutable StorageUnion u_;
   };
 

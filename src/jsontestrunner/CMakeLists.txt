@@ -1,12 +1,13 @@
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.12.0)
     # The new Python3 module is much more robust than the previous PythonInterp
-    find_package(Python3 COMPONENTS Interpreter)
+    # (minimum 3.5: rundifferential.py uses math.isfinite and bytes.hex())
+    find_package(Python3 3.5 COMPONENTS Interpreter)
     # Set variables for backwards compatibility with cmake < 3.12.0
     set(PYTHONINTERP_FOUND ${Python3_Interpreter_FOUND})
     set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})
 else()
     set(Python_ADDITIONAL_VERSIONS 3.8)
-    find_package(PythonInterp 3)
+    find_package(PythonInterp 3.5)
 endif()
 
 add_executable(jsontestrunner_exe
@@ -33,6 +34,23 @@ if(PYTHONINTERP_FOUND)
         DEPENDS jsontestrunner_exe jsoncpp_test
     )
     add_custom_target(jsoncpp_check DEPENDS jsoncpp_readerwriter_tests)
+
+    add_executable(jsoncpp_diff_dump
+        diff_dump.cpp
+    )
+    if(BUILD_SHARED_LIBS)
+        target_link_libraries(jsoncpp_diff_dump jsoncpp_lib)
+    else()
+        target_link_libraries(jsoncpp_diff_dump jsoncpp_static)
+    endif()
+    set_target_properties(jsoncpp_diff_dump PROPERTIES OUTPUT_NAME jsoncpp_diff_dump)
+
+    # The helper runs as part of the differential test, so build it with the default target.
+    add_test(NAME jsoncpp_differential
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${TEST_DIR}/rundifferential.py"
+            $<TARGET_FILE:jsoncpp_diff_dump> "${TEST_DIR}/data" "${TEST_DIR}/jsonchecker"
+        WORKING_DIRECTORY "${TEST_DIR}"
+    )
 
     ## Create tests for dashboard submission, allows easy review of CI results https://my.cdash.org/index.php?project=jsoncpp
     add_test(NAME jsoncpp_readerwriter

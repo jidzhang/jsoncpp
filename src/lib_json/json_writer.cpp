@@ -108,8 +108,8 @@ struct WriterOutput {
   char* buf;
   size_t pos;
 
-  WriterOutput() : sout(JSONCPP_NULL), strOut(JSONCPP_NULL),
-                   buf(JSONCPP_NULL), pos(0) {}
+  WriterOutput()
+      : sout(JSONCPP_NULL), strOut(JSONCPP_NULL), buf(JSONCPP_NULL), pos(0) {}
   void attachStream(OStream* s, char* buffer) {
     sout = s;
     strOut = JSONCPP_NULL;
@@ -202,12 +202,14 @@ template <typename Sink>
 static void writeDoubleToSink(Sink& sink, double value, bool useSpecialFloats,
                               unsigned int precision,
                               PrecisionType precisionType) {
-  // Print into a stack buffer first to avoid heap allocation for common doubles.
+  // Print into a stack buffer first to avoid heap allocation for common
+  // doubles.
   if (!isfinite(value)) {
     static const char* const reps[2][3] = {{"NaN", "-Infinity", "Infinity"},
                                            {"null", "-1e+9999", "1e+9999"}};
-    const char* s =
-        reps[useSpecialFloats ? 0 : 1][isnan(value) ? 0 : (value < 0) ? 1 : 2];
+    const char* s = reps[useSpecialFloats ? 0 : 1][isnan(value)  ? 0
+                                                   : (value < 0) ? 1
+                                                                 : 2];
     sink.append(s, std::strlen(s));
     return;
   }
@@ -542,8 +544,7 @@ void FastWriter::writeValue(const Value& value) {
     char const* end;
     bool ok = value.getString(&str, &end);
     if (ok)
-      writeQuotedStringToSink(sink, str, static_cast<size_t>(end - str),
-                              false);
+      writeQuotedStringToSink(sink, str, static_cast<size_t>(end - str), false);
     break;
   }
   case booleanValue:
@@ -652,8 +653,8 @@ void StyledWriter::writeValue(const Value& value) {
         writeIndent();
         if (name) {
           StringSink sink(document_);
-          writeQuotedStringToSink(
-              sink, name, static_cast<size_t>(nameEnd - name), false);
+          writeQuotedStringToSink(sink, name,
+                                  static_cast<size_t>(nameEnd - name), false);
         }
         document_.append(" : ", 3);
         writeValue(childValue);
@@ -1123,8 +1124,8 @@ BuiltStyledStreamWriter::BuiltStyledStreamWriter(
       emitUTF8_(emitUTF8), precision_(precision),
       precisionType_(precisionType) {}
 BuiltStyledStreamWriter::BuiltStyledStreamWriter(StreamWriterConfig cfg)
-    : rightMargin_(74), indentation_(JSONCPP_MOVE(cfg.indentation)), cs_(cfg.cs),
-      colonSymbol_(JSONCPP_MOVE(cfg.colonSymbol)),
+    : rightMargin_(74), indentation_(JSONCPP_MOVE(cfg.indentation)),
+      cs_(cfg.cs), colonSymbol_(JSONCPP_MOVE(cfg.colonSymbol)),
       nullSymbol_(JSONCPP_MOVE(cfg.nullSymbol)), addChildValues_(false),
       indented_(false), useSpecialFloats_(cfg.useSpecialFloats),
       emitUTF8_(cfg.emitUTF8), precision_(cfg.precision),
@@ -1228,9 +1229,8 @@ void BuiltStyledStreamWriter::writeValue(Value const& value) {
         if (!indented_)
           writeIndent();
         if (name) {
-          writeQuotedStringToSink(out_, name,
-                                  static_cast<size_t>(nameEnd - name),
-                                  emitUTF8_);
+          writeQuotedStringToSink(
+              out_, name, static_cast<size_t>(nameEnd - name), emitUTF8_);
         }
         indented_ = false;
         out_.append(colonSymbol_);
@@ -1450,8 +1450,7 @@ const unsigned int maxRealPrecision = 17;
 template <size_t N>
 static bool equalsWriterLit(char const* b, char const* e,
                             char const (&lit)[N]) {
-  return static_cast<size_t>(e - b) == N - 1 &&
-         std::memcmp(b, lit, N - 1) == 0;
+  return static_cast<size_t>(e - b) == N - 1 && std::memcmp(b, lit, N - 1) == 0;
 }
 
 static void parseStreamWriterSettings(Value const& settings,
