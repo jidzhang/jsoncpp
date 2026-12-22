@@ -69,7 +69,7 @@
 
 #if !defined(isnan)
 // IEEE standard states that NaN values will not compare to themselves
-#define isnan(x) (x != x)
+#define isnan(x) ((x) != (x))
 #endif
 
 #if !defined(isfinite)
@@ -542,7 +542,7 @@ void FastWriter::writeValue(const Value& value) {
     char const* end;
     bool ok = value.getString(&str, &end);
     if (ok)
-      writeQuotedStringToSink(sink, str, static_cast<unsigned>(end - str),
+      writeQuotedStringToSink(sink, str, static_cast<size_t>(end - str),
                               false);
     break;
   }
@@ -575,7 +575,7 @@ void FastWriter::writeValue(const Value& value) {
       char const* end = JSONCPP_NULL;
       char const* name = it.memberName(&end);
       if (name)
-        writeQuotedStringToSink(sink, name, static_cast<unsigned>(end - name),
+        writeQuotedStringToSink(sink, name, static_cast<size_t>(end - name),
                                 false);
       if (yamlCompatibilityEnabled_)
         document_.append(": ", 2);
@@ -625,7 +625,7 @@ void StyledWriter::writeValue(const Value& value) {
     char const* end;
     bool ok = value.getString(&str, &end);
     if (ok)
-      pushValue(valueToQuotedStringN(str, static_cast<unsigned>(end - str)));
+      pushValue(valueToQuotedStringN(str, static_cast<size_t>(end - str)));
     else
       pushValue("");
     break;
@@ -653,7 +653,7 @@ void StyledWriter::writeValue(const Value& value) {
         if (name) {
           StringSink sink(document_);
           writeQuotedStringToSink(
-              sink, name, static_cast<unsigned>(nameEnd - name), false);
+              sink, name, static_cast<size_t>(nameEnd - name), false);
         }
         document_.append(" : ", 3);
         writeValue(childValue);
@@ -856,7 +856,7 @@ void StyledStreamWriter::writeValue(const Value& value) {
     char const* end;
     bool ok = value.getString(&str, &end);
     if (ok)
-      pushValue(valueToQuotedStringN(str, static_cast<unsigned>(end - str)));
+      pushValue(valueToQuotedStringN(str, static_cast<size_t>(end - str)));
     else
       pushValue("");
     break;
@@ -881,7 +881,7 @@ void StyledStreamWriter::writeValue(const Value& value) {
         const Value& childValue = *it;
         writeCommentBeforeValue(childValue);
         writeWithIndent(name ? valueToQuotedStringN(
-                                   name, static_cast<unsigned>(nameEnd - name))
+                                   name, static_cast<size_t>(nameEnd - name))
                              : String());
         *document_ << " : ";
         writeValue(childValue);
@@ -1193,9 +1193,9 @@ void BuiltStyledStreamWriter::writeValue(Value const& value) {
     if (ok) {
       if (addChildValues_) {
         childValues_.push_back(valueToQuotedStringN(
-            str, static_cast<unsigned>(end - str), emitUTF8_));
+            str, static_cast<size_t>(end - str), emitUTF8_));
       } else {
-        writeQuotedStringToSink(out_, str, static_cast<unsigned>(end - str),
+        writeQuotedStringToSink(out_, str, static_cast<size_t>(end - str),
                                 emitUTF8_);
       }
     } else if (addChildValues_) {
@@ -1229,7 +1229,7 @@ void BuiltStyledStreamWriter::writeValue(Value const& value) {
           writeIndent();
         if (name) {
           writeQuotedStringToSink(out_, name,
-                                  static_cast<unsigned>(nameEnd - name),
+                                  static_cast<size_t>(nameEnd - name),
                                   emitUTF8_);
         }
         indented_ = false;

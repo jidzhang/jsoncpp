@@ -22,8 +22,10 @@ struct ValueTest;
 #include <clocale>
 #include <cstddef>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -34,7 +36,7 @@ struct ValueTest;
 #include <memory>
 #include <sstream>
 #include <string>
-#if defined(_MSC_VER) && defined(_DEBUG)
+#if defined(_MSC_VER)
 #include <crtdbg.h>
 #endif
 
@@ -2211,9 +2213,14 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, asInt64UInt64Boundary) {
   // double->integer conversion was UB (MSVC yields INT64_MIN). It must throw.
   Json::Value v;
   v = 9223372036854775808.0; // exactly 2^63
+#if JSON_USE_EXCEPTION
   JSONTEST_ASSERT_THROWS(v.asInt64());
   v = 18446744073709551616.0; // exactly 2^64
   JSONTEST_ASSERT_THROWS(v.asUInt64());
+#endif
+  // With JSON_USE_EXCEPTION=0 an out-of-range conversion aborts via
+  // JSON_ASSERT_MESSAGE (even under NDEBUG) and is pinned by the
+  // NoExceptionsTest death tests below instead of being called in-process.
   // In-range doubles must still convert (guard against over-rejection).
   v = 123.0;
   JSONTEST_ASSERT_EQUAL(Json::Int64(123), v.asInt64());
@@ -2231,10 +2238,17 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, pathMakeTypeMismatch) {
   root["property1"][0] = 0;              // property1 is an array
   root["property2"]["object"] = "object"; // property2 is an object
 
-  // Index argument applied to a non-array (object) node -> throw.
+  // Index argument applied to a non-array (object) node -> fail.
+  // Key argument applied to a non-object (array) node -> fail.
+#if JSON_USE_EXCEPTION
   JSONTEST_ASSERT_THROWS(Json::Path(".property2.[0]").make(root));
-  // Key argument applied to a non-object (array) node -> throw.
   JSONTEST_ASSERT_THROWS(Json::Path(".property1.hello").make(root));
+#else
+  // With JSON_USE_EXCEPTION=0 make() aborts via throwLogicError (covered by
+  // NoExceptionsTest); resolve() stays non-mutating and returns null.
+  JSONTEST_ASSERT(Json::Path(".property2.[0]").resolve(root).isNull());
+  JSONTEST_ASSERT(Json::Path(".property1.hello").resolve(root).isNull());
+#endif
 }
 struct FastWriterTest : JsonTest::TestCase {};
 
@@ -3524,8 +3538,14 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, parseWithStackLimit) {
     b.settings_["stackLimit"] = 1;
     CharReaderPtr reader(b.newCharReader());
     Json::String errs;
+#if JSON_USE_EXCEPTION
     JSONTEST_ASSERT_THROWS(
         reader->parse(doc, doc + std::strlen(doc), &root, &errs));
+#else
+    JSONTEST_ASSERT(!reader->parse(doc, doc + std::strlen(doc), &root, &errs));
+    JSONTEST_ASSERT(errs.find("Exceeded stackLimit in readValue().") !=
+                    Json::String::npos);
+#endif
     delete reader;
   }
 }
@@ -4181,8 +4201,10 @@ JSONTEST_FIXTURE_LOCAL(IteratorTest, indexes) {
 
 JSONTEST_FIXTURE_LOCAL(IteratorTest, constness) {
   Json::Value const v;
+#if JSON_USE_EXCEPTION
   JSONTEST_ASSERT_THROWS(
       Json::Value::iterator it(v.begin())); // Compile, but throw.
+#endif
 
   Json::Value value;
 
@@ -4404,7 +4426,7 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, rejectDupKeysErrorPrecedesColonError) {
 
 // Default stackLimit is 256. N nested objects make nodes_.size() reach N+1
 // (parse() pushes the root once) and the limit check uses ">", so 255 levels
-// pass (max nodes 256) while 256 levels throw (max nodes 257).
+// pass (max nodes 256) while 256 levels exceed it (max nodes 257).
 JSONTEST_FIXTURE_LOCAL(CharReaderTest, defaultStackLimitIs256) {
   Json::CharReaderBuilder b; // default stackLimit = 256
   Json::Value root;
@@ -4431,9 +4453,18 @@ JSONTEST_FIXTURE_LOCAL(CharReaderTest, defaultStackLimitIs256) {
   Json::String deepDoc = prefix + "1" + suffix;
   {
     CharReaderPtr reader(b.newCharReader());
+#if JSON_USE_EXCEPTION
     JSONTEST_ASSERT_THROWS(reader->parse(deepDoc.data(),
                                          deepDoc.data() + deepDoc.size(), &root,
                                          &errs));
+#else
+    errs.clear();
+    JSONTEST_ASSERT(!reader->parse(deepDoc.data(),
+                                   deepDoc.data() + deepDoc.size(), &root,
+                                   &errs));
+    JSONTEST_ASSERT(errs.find("Exceeded stackLimit in readValue().") !=
+                    Json::String::npos);
+#endif
     delete reader;
   }
 }
@@ -5460,6 +5491,7 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, pathIndexOverflowIsOutOfRange) {
       "dflt",
       Json::Path("[99999999999]").resolve(root, Json::Value("dflt")).asString());
   // Building such a path must fail instead of materializing 2^32 nulls.
+#if JSON_USE_EXCEPTION
   bool threw = false;
   try {
     Json::Path("[4294967296]").make(root);
@@ -5467,14 +5499,148 @@ JSONTEST_FIXTURE_LOCAL(ValueTest, pathIndexOverflowIsOutOfRange) {
     threw = true;
   }
   JSONTEST_ASSERT(threw);
+#endif
   JSONTEST_ASSERT_EQUAL(2u, root.size());
 }
+
+#if !JSON_USE_EXCEPTION
+namespace {
+Json::String noExcProbeExePath;
+
+// Child-side entry for --noexc-abort-probe: run one operation that must abort
+// when JSON_USE_EXCEPTION=0. Reaching the final return 0 means it did not
+// abort, which fails the parent test.
+int runNoExcAbortProbe(const char* name) {
+#if defined(_MSC_VER)
+  _set_abort_behavior(0, _WRITE_ABORT_MSG);
+  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+  if (std::strcmp(name, "path-index-overflow") == 0) {
+    Json::Value root(Json::arrayValue);
+    Json::Path("[4294967296]").make(root);
+  } else if (std::strcmp(name, "path-index-on-nonarray") == 0) {
+    Json::Value root(42);
+    Json::Path("[0]").make(root);
+  } else if (std::strcmp(name, "path-key-on-nonobject") == 0) {
+    Json::Value root(Json::arrayValue);
+    Json::Path(".key").make(root);
+  } else if (std::strcmp(name, "istream-syntax-error") == 0) {
+    Json::Value root;
+    std::istringstream iss("{ bad json");
+    iss >> root;
+  } else if (std::strcmp(name, "writer-bad-commentstyle") == 0) {
+    Json::StreamWriterBuilder b;
+    b["commentStyle"] = "Bogus";
+    Json::StreamWriter* w = b.newStreamWriter();
+    delete w;
+  } else if (std::strcmp(name, "int64-out-of-range") == 0) {
+    Json::Value v(9223372036854775808.0);
+    v.asInt64();
+  } else if (std::strcmp(name, "uint64-out-of-range") == 0) {
+    Json::Value v(18446744073709551616.0);
+    v.asUInt64();
+  } else if (std::strcmp(name, "asCString-on-int") == 0) {
+    Json::Value v(42);
+    v.asCString();
+  } else if (std::strcmp(name, "index-array-on-int") == 0) {
+    Json::Value v(42);
+    v[0];
+  }
+  return 0;
+}
+} // namespace
+
+struct NoExceptionsTest : JsonTest::TestCase {
+  // Spawns this executable in probe mode with stderr redirected to a file.
+  // assert()/abort() failures are checked as a non-zero exit status; stderr
+  // content is checked only when expectedStderr is non-null (throwRuntimeError
+  // and throwLogicError print their message in every configuration, whereas
+  // assert() output disappears under NDEBUG).
+  void expectAbort(const char* probe, const char* expectedStderr) {
+    const std::string errFile = std::string("noexc_probe_stderr_") + probe +
+                                ".log";
+    std::remove(errFile.c_str());
+    std::string cmd = "\"";
+    cmd += noExcProbeExePath.c_str();
+    cmd += "\" --noexc-abort-probe ";
+    cmd += probe;
+    cmd += " ";
+    cmd += errFile;
+#if defined(_WIN32)
+    // cmd /c strips the extra outer quotes and keeps the quoted exe path.
+    cmd = "\"" + cmd + "\"";
+#endif
+    const int rc = std::system(cmd.c_str());
+
+    std::ifstream in(errFile.c_str(), std::ios::in | std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string errText = ss.str();
+    in.close();
+    std::remove(errFile.c_str());
+
+    JSONTEST_ASSERT(rc != 0)
+        << "probe " << probe << " exited normally instead of aborting";
+    if (expectedStderr != JSONCPP_NULL) {
+      JSONTEST_ASSERT(errText.find(expectedStderr) != std::string::npos)
+          << "probe " << probe << " stderr was: " << errText;
+    }
+  }
+};
+
+JSONTEST_FIXTURE_LOCAL(NoExceptionsTest, legacyStackLimitReturnsError) {
+  // Reader (legacy) has the same JSON_USE_EXCEPTION=0 branch as CharReader.
+  Json::Reader reader;
+  Json::Value root;
+  Json::String doc;
+  for (int i = 0; i < 300; ++i)
+    doc += '[';
+  for (int i = 0; i < 300; ++i)
+    doc += ']';
+  JSONTEST_ASSERT(!reader.parse(doc, root, false));
+  JSONTEST_ASSERT(
+      reader.getFormattedErrorMessages().find(
+          "Exceeded stackLimit in readValue().") != std::string::npos);
+}
+
+JSONTEST_FIXTURE_LOCAL(NoExceptionsTest, pathMakeErrorsAbort) {
+  expectAbort("path-index-overflow", "Path::make: array index out of range");
+  expectAbort("path-index-on-nonarray",
+              "non-array node where an array index");
+  expectAbort("path-key-on-nonobject",
+              "non-object node where an object key");
+}
+
+JSONTEST_FIXTURE_LOCAL(NoExceptionsTest, ioAndWriterErrorsAbort) {
+  // operator>>(istream&, Value&) reports parse failure through throwRuntimeError.
+  expectAbort("istream-syntax-error", "Missing '}' or object member name");
+  expectAbort("writer-bad-commentstyle",
+              "commentStyle must be 'All' or 'None'");
+}
+
+JSONTEST_FIXTURE_LOCAL(NoExceptionsTest, preconditionFailuresAbortEvenInNDebug) {
+  expectAbort("int64-out-of-range", JSONCPP_NULL);
+  expectAbort("uint64-out-of-range", JSONCPP_NULL);
+  expectAbort("asCString-on-int", JSONCPP_NULL);
+  expectAbort("index-array-on-int", JSONCPP_NULL);
+}
+#endif // !JSON_USE_EXCEPTION
 
 int main(int argc, const char* argv[]) {
 #if defined(_MSC_VER) && defined(_DEBUG)
   _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
   _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
   _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+#endif
+#if !JSON_USE_EXCEPTION
+  if (argc >= 4 && std::strcmp(argv[1], "--noexc-abort-probe") == 0) {
+    if (!std::freopen(argv[3], "w", stderr))
+      return 0; // redirection failure -> report non-abort to parent
+    return runNoExcAbortProbe(argv[2]);
+  }
+  if (argc > 0 && argv[0] != JSONCPP_NULL)
+    noExcProbeExePath = argv[0];
 #endif
   JsonTest::Runner runner;
 

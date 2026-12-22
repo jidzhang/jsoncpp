@@ -103,7 +103,16 @@ Common CMake options:
 - `CharReader::parse()` returns `false` for syntax errors but **throws**
   `Json::RuntimeError` when the nesting exceeds `stackLimit` (256 by default);
   a few hundred bytes of `[[[[...` are enough. Wrap the call in `try/catch`, or
-  build with `JSON_USE_EXCEPTION=0`, where it is reported like any other error.
+  build with `JSON_USE_EXCEPTION=0`, where it is reported through `errs` like
+  any other error (both `CharReader` and the legacy `Json::Reader`).
+- `JSON_USE_EXCEPTION=0` does not make every error recoverable: `parse()`
+  errors return `false`, but `operator>>(istream&, Value&)` on invalid input,
+  `Path::make()` on an index/type mismatch, invalid `StreamWriterBuilder`
+  `commentStyle`/`precisionType`, `throwRuntimeError`/`throwLogicError`, and
+  `JSON_ASSERT_MESSAGE` precondition violations still call `abort()` (the
+  `throw*` paths also print their message to stderr; `JSON_ASSERT_MESSAGE`
+  aborts even under `NDEBUG`). Precondition checks written with bare
+  `JSON_ASSERT` are plain `assert()` and compile away under `NDEBUG`.
 - `stackLimit` only counts nesting levels. Each level costs roughly 260 bytes
   of stack in a VS2019 x64 release build (the 1 MB main stack overflowed
   between 3500 and 4000 levels), more in debug builds. On a thread with a small
@@ -149,17 +158,18 @@ python -I _copies_check.py   # verify generated trees match the source (DIFF_COU
 Windows verification scripts in the repository root:
 
 - `build_all.bat` -- full VS2019 Debug x64 CMake rebuild (`build/jsoncpp.sln`) + post-build unit tests.
-- `run_test.bat` / `run_test_dist.bat` / `run_test_flat.bat` -- VS2019 unit tests across source, amalgamated, and flat trees (plus `JSON_USE_EXCEPTION=0` compile gate).
-- `run_test_vs2005.bat` -- VS2005 (MSVC 8.0, C++03) x86 & x64 gate across all three trees.
-- `run_test_oldgcc.bat` -- MinGW GCC 4.7.1, 4.8.1, and 12.2.0 (i686) across C++98/C++11/C++17.
+- `run_test.bat` / `run_test_dist.bat` / `run_test_flat.bat` -- VS2019 unit tests across source, amalgamated, and flat trees; `run_test.bat` also builds and runs the unit tests with `JSON_USE_EXCEPTION=0` (Debug CRT).
+- `run_test_vs2005.bat` -- VS2005 (MSVC 8.0, C++03) x86 & x64 gate across all three trees, plus `JSON_USE_EXCEPTION=0` unit tests per architecture.
+- `run_test_oldgcc.bat` -- MinGW GCC 4.7.1, 4.8.1, and 12.2.0 (i686) across C++98/C++11/C++17, plus a C++98 `JSON_USE_EXCEPTION=0` unit-test run per toolchain.
 - `run_test_extra.bat` -- `JSON_NO_INT64` and i686 x87/SSE2 bit-exact float parse gates.
 - `run_bench.bat` -- large-document + small-payload (with allocation tracking) microbenchmarks.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs Linux GCC CMake builds across
-C++98/11/17/20 (including `JSONCPP_USE_SECURE_MEMORY=ON`, `JSON_USE_EXCEPTION=0`,
-`JSON_NO_INT64`, install/package checks, and generated-tree builds), plus a
-Windows MSVC matrix covering shared/static, Debug/Release, examples, and
-`JSONCPP_STATIC_WINDOWS_RUNTIME`.
+C++98/11/17/20 (including `JSONCPP_USE_SECURE_MEMORY=ON`, full CTest runs with
+`JSON_USE_EXCEPTION=0`, a `JSON_NO_INT64` compile gate, install/package checks,
+and generated-tree builds), plus a Windows MSVC matrix covering
+shared/static, Debug/Release, examples, `JSONCPP_STATIC_WINDOWS_RUNTIME`, and
+Release CTest runs with `JSON_USE_EXCEPTION=0`.
 
 ## Documentation
 

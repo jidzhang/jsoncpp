@@ -22,7 +22,7 @@ Re-derive upstream commits with: `git -C <upstream> log --format="%h %s" 7c186e5
 | `43f3834` | #1611 | `arr[n] = x` fills gap with nulls | `ValueTest/assignBeyondEndPopulatesGapsWithNull` |
 | `ed1ab7a`, `ce757be` | #1288, #1665 | `parse(istream)` `0xFF` truncation and `begin_`/`end_` UAF | `ReaderStreamTest/parseStreamWithFFByte` |
 | `c161f4a` | #1178 | `emitUTF8=true` escapes C0 control bytes | `StreamWriterTest/escapeControlCharactersWithUTF8` |
-| `30e7528`, `85b88e9` | #1619, #1710 | `JSON_USE_EXCEPTION=0` reports `stackLimit` error instead of `abort()` | `-DJSON_USE_EXCEPTION=0` compile gate |
+| `30e7528`, `85b88e9` | #1619, #1710 | `JSON_USE_EXCEPTION=0` reports `stackLimit` error instead of `abort()` | `CharReaderTest/parseWithStackLimit`, `defaultStackLimitIs256`, `NoExceptionsTest/legacyStackLimitReturnsError` (run in the `JSON_USE_EXCEPTION=0` test gates) |
 | `22c7ec3` | #1500 | Comment between trailing comma and `]` | `CharReaderTest/parseTrailingCommaWithComment` |
 | `0a9b9d9` | #1502 | Enforce `allowComments=false` across all token positions | `CharReaderTest/strictModeRejectsComments`, `commentIsNotAComma` |
 | `8519b83`, `93acc7b` | #1689 | Linear-time comment scan (`lastValueHasAComment_`, scan counter) | `CharReaderTest/parseCommentsAfterValueScansLinearly` |
@@ -34,6 +34,8 @@ Re-derive upstream commits with: `git -C <upstream> log --format="%h %s" 7c186e5
 | `4167fa7` | #1721 | `removeMember(String)` honors embedded NULs | `ValueTest/removeMemberStringWithEmbeddedNul` |
 | `839a454` | #1730 | Fix misspelled fuzzer setting keys and `validate()` check | `FuzzTest/allSettingsAndSmallStackLimit` |
 | `c6f68ac` | #1709 | `JSONCPP_USE_SECURE_MEMORY` volatile wipe (`equiv`) | `SecureAllocator` + `secureZeroMemory` |
+| `94cda30` | #1278 | `Comments::set` bounds-checks `slot` before allocating (`equiv`: local `set` already bounds-checks before `ptr_` allocation) | existing comment tests |
+| `c9a9762` | -- | 64-bit writer cleanups (`equiv`): `size_t` length args without `unsigned` narrowing, parenthesized `isnan` | `StreamWriterTest/*`, `StyledWriterTest/*` |
 
 All corresponding upstream fixtures were ported in C++03-compatible form (with C++11/C++17 guards where required), except `VersionTest/VersionNumbersMatch` (`JSONCPP_VERSION_MAJOR` is `00`).
 
@@ -64,14 +66,7 @@ All corresponding upstream fixtures were ported in C++03-compatible form (with C
 | Build / Portability | Tests, examples, and `jsontestrunner` build with `Json::String` under `JSONCPP_USE_SECURE_MEMORY=1` and in C++03 CMake builds | VS2019 and GCC 12 CMake builds with `JSONCPP_USE_SECURE_MEMORY=ON`; GCC 4.7 CMake C++98 build |
 | Build / Portability | GCC 4.7 C++11 (`insert` instead of missing `map::emplace`), C++03 test portability, and `JSON_NO_INT64` with GCC (`JSON_USE_INT64_DOUBLE_CONVERSION` disabled) | `run_test_oldgcc.bat`, `run_test_vs2005.bat`, GCC 12 CMake `-DJSON_NO_INT64` build |
 
-## 3. Still open
-
-| Upstream | Summary | Note |
-|---|---|---|
-| `94cda30` | `Comments::set` rearrangement (#1278) | Minor cleanup; `Comments::has`/`get` already bounds-check |
-| `c9a9762` | Minor 64-bit fixes in `json_writer.cpp` | Needs line-by-line review; non-security |
-
-## 4. Skipped upstream commits
+## 3. Skipped upstream commits
 
 | Commits | Reason |
 |---|---|
@@ -83,7 +78,7 @@ All corresponding upstream fixtures were ported in C++03-compatible form (with C
 | `755d0a6`, `5c003ec`, `ceae0e3`, `e36cff1`, `a1f1613`, `8190e06`, `1ee39a6`, `94a6220`, `72db276`, `c4904b2`, `8281fff`, `8e9b4e4`, `871f0cc`, `9059f5c` | Formatting, typos, docs, version bumps |
 | `215b025`, `037752d`, `4bcbc6a`, `6f6aca1`, `f459022`, `29f9853`, `65bb1b1`, `09c5ecd`, `bf0cfa5`, `cfc1ad7`, `3f86349`, `eab8ebe`, `9af09c4`, `60de77f`, `07b067e`, `3347a4b` | Bazel, warning pragmas, IWYU, CI, Doxygen (CMake targets from `dbd0850` / `ef08771` are ported) |
 
-## 5. Intentional upstream-compatible behaviors
+## 4. Intentional upstream-compatible behaviors
 
 - Leading zeros (`01`) are accepted.
 - `Value::operator[](ArrayIndex)` past the end materializes nulls (upstream 1.10).

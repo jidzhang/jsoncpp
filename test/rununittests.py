@@ -40,7 +40,7 @@ def runAllTests(exe_path, use_valgrind=False):
     test_proxy = TestProxy(exe_path, use_valgrind=use_valgrind)
     status, test_names = test_proxy.run(['--list-tests'])
     if not status:
-        print("Failed to obtain unit tests list:\n" + test_names, file=sys.stderr)
+        print("Failed to obtain unit tests list:\n" + test_names.decode('utf-8', 'replace'), file=sys.stderr)
         return 1
     test_names = [name.strip() for name in test_names.decode('utf-8').strip().split('\n')]
     failures = []

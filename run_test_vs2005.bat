@@ -2,10 +2,10 @@
 REM ===========================================================================
 REM  VS2005 (MSVC 8.0, _MSC_VER 1400) compatibility gate, x86 and x64.
 REM  For each architecture: compile the three library copies, then build and
-REM  run the official unit test suite. Sources are built in C++03 mode
-REM  (JSONCPP_CXX_STD_11 == 0); no /utf-8 switch because VS2005 lacks it.
-REM  Each compile step runs inside its own output directory because VS2005 cl
-REM  rejects /Fo<prefix> when several source files are given.
+REM  run the official unit test suite (also under JSON_USE_EXCEPTION=0). Sources
+REM  are built in C++03 mode (JSONCPP_CXX_STD_11 == 0); no /utf-8 switch because
+REM  VS2005 lacks it. Each compile step runs inside its own output directory
+REM  because VS2005 cl rejects /Fo<prefix> when several source files are given.
 REM ===========================================================================
 setlocal
 cd /d "%~dp0"
@@ -72,11 +72,16 @@ cl %CLFLAGS% /c /I"%ROOT%\include" /I"%ROOT%\src\lib_json" "%ROOT%\src\lib_json\
 if errorlevel 1 ( echo [FAILED] see "%O%\src\build.log" & type build.log & endlocal & exit /b 1 )
 echo [OK]
 
-echo [2/5] src/lib_json with JSON_USE_EXCEPTION=0 (library only)
+echo [2/5] src/lib_json with JSON_USE_EXCEPTION=0 (unit tests built and run)
 mkdir "%O%\noexc" 2>nul
 cd /d "%O%\noexc"
-cl %CLFLAGS% /c /DJSON_USE_EXCEPTION=0 /I"%ROOT%\include" /I"%ROOT%\src\lib_json" "%ROOT%\src\lib_json\json_reader.cpp" "%ROOT%\src\lib_json\json_value.cpp" "%ROOT%\src\lib_json\json_writer.cpp" > build.log 2>&1
+cl %CLFLAGS% /DJSON_USE_EXCEPTION=0 /I"%ROOT%\include" /I"%ROOT%\src\lib_json" /I"%ROOT%\src\test_lib_json" "%ROOT%\src\lib_json\json_reader.cpp" "%ROOT%\src\lib_json\json_value.cpp" "%ROOT%\src\lib_json\json_writer.cpp" "%ROOT%\src\test_lib_json\main.cpp" "%ROOT%\src\test_lib_json\jsontest.cpp" "%ROOT%\src\test_lib_json\fuzz.cpp" /Fe"%O%\noexc\test_noexc.exe" > build.log 2>&1
 if errorlevel 1 ( echo [FAILED] see "%O%\noexc\build.log" & type build.log & endlocal & exit /b 1 )
+"%O%\noexc\test_noexc.exe" > run.log 2>&1
+set NOEXC_RC=%errorlevel%
+findstr /C:"tests passed" "%O%\noexc\run.log"
+if errorlevel 1 ( echo [FAILED] summary missing in "%O%\noexc\run.log" & type "%O%\noexc\run.log" & endlocal & exit /b 1 )
+if not "%NOEXC_RC%"=="0" ( echo [FAILED] see "%O%\noexc\run.log" & type "%O%\noexc\run.log" & endlocal & exit /b 1 )
 echo [OK]
 
 echo [3/5] dist/jsoncpp.cpp

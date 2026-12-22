@@ -1,145 +1,160 @@
 # Contributing to JsonCpp
 
+This repository is a maintained fork of JsonCpp `00.11.0` that keeps a single
+source tree compiling as both C++03 and C++11/17/20, with fixes and APIs
+backported from upstream `master`. See `README.md` and `UPSTREAM-BACKPORTS.md`
+for the feature set, build options, and backport policy.
+
+## Source layout and generated trees
+
+Edit only `src/lib_json/` and `include/json/` (plus tests under
+`src/test_lib_json/`). Keep that code compatible with C++03 unless a feature is
+guarded by the project feature macros (for example `JSONCPP_CXX_STD_11` or
+`JSONCPP_CXX_STD_17`).
+
+`dist/` and `src-flat/` are generated from the source copy and are not tracked
+by git. After changing `src/lib_json/` or `include/json/`, regenerate and check
+them before running any gate that compiles them:
+
+    gen_copies.bat
+    python -I _copies_check.py
+
+On non-Windows hosts use `python gen_copies.py` instead of `gen_copies.bat`.
+Never hand-edit files in `dist/` or `src-flat/`.
+
 ## Building
 
-Both CMake and Meson tools are capable of generating a variety of build environments for you preferred development environment.
-Using cmake or meson you can generate an XCode, Visual Studio, Unix Makefile, Ninja, or other environment that fits your needs.
+### CMake (primary)
 
-An example of a common Meson/Ninja environment is described next.
+See `README.md` for the full CMake option list. A typical local build:
 
-## Building and testing with Meson/Ninja
-[meson](http://mesonbuild.com/) and [ninja](https://ninja-build.org/) can be
-used to build for debugging. Other systems may work, but minor things like
-version strings might break.
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build
+    ctest --test-dir build --output-on-failure
 
-First, install both meson (which requires Python3) and ninja.
-If you wish to install to a directory other than /usr/local, set an environment variable called DESTDIR with the desired path:
-    DESTDIR=/path/to/install/dir
+`BUILD_WITH_CXX_11` defaults to `ON`. For a C++03 CMake build pass
+`-DBUILD_WITH_CXX_11=OFF -DCMAKE_CXX_STANDARD=98`. On MSVC the CMake files add
+`/utf-8`; if you override `CMAKE_CXX_FLAGS` on MSVC, keep `/EHsc` in it.
 
-Then,
+### Meson
 
-    cd jsoncpp/
-    BUILD_TYPE=debug
-    #BUILD_TYPE=release
-    LIB_TYPE=shared
-    #LIB_TYPE=static
-    meson --buildtype ${BUILD_TYPE} --default-library ${LIB_TYPE} . build-${LIB_TYPE}
-    ninja -v -C build-${LIB_TYPE}
+`meson.build` is a secondary build script:
 
-    ninja -C build-static/ test
+    meson setup build-meson --buildtype=release
+    meson compile -C build-meson
+    meson test -C build-meson --print-errorlogs
 
-    # Or
-    #cd build-${LIB_TYPE}
-    #meson test --no-rebuild --print-errorlogs
+## Running the tests
 
-    sudo ninja install
+CTest builds and runs both suites (`jsoncpp_test`, `jsontestrunner_exe`, and the
+Python reader/writer drivers). You only need to run them manually when
+troubleshooting.
 
-## Building and testing with other build systems
-See https://github.com/open-source-parsers/jsoncpp/wiki/Building
+### Unit tests (`jsoncpp_test`)
 
-## Running the tests manually
+The CMake executable target is `jsoncpp_test` (typically under
+`build/bin/` or `build/bin/<Config>/`). Running it with no arguments runs all
+tests; it also accepts `--list-tests` and `--test <Suite/Name>`.
 
-You need to run tests manually only if you are troubleshooting an issue.
+The wrapper script runs every unit test in its own process (useful on Linux
+with `--valgrind`):
 
-In the instructions below, replace `path/to/jsontest` with the path of the
-`jsontest` executable that was compiled on your platform.
+    python -B test/rununittests.py build/bin/jsoncpp_test
 
-    cd test
-    # This will run the Reader/Writer tests
-    python runjsontests.py path/to/jsontest
+### Reader/writer tests (`jsontestrunner_exe`)
 
-    # This will run the Reader/Writer tests, using JSONChecker test suite
-    # (http://www.json.org/JSON_checker/).
-    # Notes: not all tests pass: JsonCpp is too lenient (for example,
-    # it allows an integer to start with '0'). The goal is to improve
-    # strict mode parsing to get all tests to pass.
-    python runjsontests.py --with-json-checker path/to/jsontest
+Prefer running these through `ctest -R jsoncpp_readerwriter` so the working
+directory and test locks match CI. To run the driver directly:
 
-    # This will run the unit tests (mostly Value)
-    python rununittests.py path/to/test_lib_json
+    python -B test/runjsontests.py path/to/jsontestrunner_exe test/data
+    python -B test/runjsontests.py --with-json-checker path/to/jsontestrunner_exe test/data
 
-    # You can run the tests using valgrind:
-    python rununittests.py --valgrind path/to/test_lib_json
+Notes:
+- The second command also runs the JSONChecker files under `test/jsonchecker/`.
+  JsonCpp intentionally stays lenient on some inputs (for example leading
+  zeros), so not every strict checker case is expected to pass; the script
+  carries the known exceptions.
+- Running `runjsontests.py` directly writes `.actual` / `.rewrite` files beside
+  the inputs in `test/data/`. These are ignored by git; remove them with
+  `cd test && python -B cleantests.py`.
+
+### Windows compatibility gates
+
+From Git Bash, prefix batch invocations with
+`MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" cmd /c "name.bat"`:
+
+- `run_test.bat` -- VS2019 unit tests on `src/lib_json`, plus unit tests built and run with `JSON_USE_EXCEPTION=0` (Debug CRT).
+- `run_test_dist.bat` / `run_test_flat.bat` -- VS2019 unit tests on `dist/jsoncpp.cpp` and `src-flat/`.
+- `run_test_vs2005.bat` -- VS2005 (C++03) x86 and x64 unit tests, including `JSON_USE_EXCEPTION=0` runs.
+- `run_test_oldgcc.bat` -- MinGW GCC 4.7.1 / 4.8.1 / 12.2.0 matrix (`OLDGCC_ONLY="MinGW-12"` runs one row), plus a C++98 `JSON_USE_EXCEPTION=0` runtime run per toolchain.
+- `run_test_extra.bat` -- `JSON_NO_INT64` runtime checks and i686 x87/SSE2 bit-exact float parsing.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs Linux GCC CMake builds across
+C++98/11/17/20 (with `JSONCPP_USE_SECURE_MEMORY` and full CTest runs under
+`JSON_USE_EXCEPTION=0`), a Windows MSVC shared/static and Debug/Release matrix
+(also running CTest under `JSON_USE_EXCEPTION=0`), and generated-tree checks.
+
+## Adding tests
+
+### Unit tests
+
+Add fixtures to `src/test_lib_json/main.cpp` with `JSONTEST_FIXTURE_LOCAL`. Keep
+test code C++03-clean unless guarded by a feature macro. Under
+`JSON_USE_EXCEPTION=0` the `Json::Exception`/`Json::LogicError` types do not
+exist and fatal error paths call `abort()`; guard throw assertions with
+`#if JSON_USE_EXCEPTION` and put abort checks in the subprocess probes used by
+`NoExceptionsTest`.
+
+### Reader/writer test data
+
+Add a pair of files in `test/data/`:
+
+* `NAME.json`: the input JSON document.
+* `NAME.expected`: the flattened representation of the parsed tree, one line
+  per value in `path=value` form. Array and object values have empty values
+  (`[]` or `{}`). `.` is the root, object members append `.member`, and array
+  elements append `[N]` (for example `.[0]=1`, `.count=1234`).
+
+Example: `test/data/test_array_08.json` and `test_array_08.expected`. Files
+starting with `fail` must be rejected by the parser (`jsontestrunner_exe`
+returns a non-zero exit code); files starting with `legacy_` are additionally
+run through the legacy `Json::Reader`.
+
+When a test runs, the runner writes these ignored artifacts next to the input:
+
+* `NAME.actual`: flattened tree produced from `NAME.json`.
+* `NAME.rewrite`: re-serialized JSON from `NAME.json` (using `StyledWriter` or the selected writer class).
+* `NAME.actual-rewrite`: flattened tree parsed back from `NAME.rewrite`.
+* `NAME.process-output`: `jsontestrunner_exe` standard output, useful for inspecting parse errors.
 
 ## Building the documentation
 
-The API reference is generated with Doxygen from `doc/web_doxyfile.in`; the
-published copy for the upstream project is at
-https://open-source-parsers.github.io/jsoncpp-docs/doxygen/index.html.
-
-## Adding a reader/writer test
-
-To add a test, you need to create two files in test/data:
-
-* a `TESTNAME.json` file, that contains the input document in JSON format.
-* a `TESTNAME.expected` file, that contains a flatened representation of the
-  input document.
-
-The `TESTNAME.expected` file format is as follows:
-
-* Each line represents a JSON element of the element tree represented by the
-  input document.
-* Each line has two parts: the path to access the element separated from the
-  element value by `=`. Array and object values are always empty (i.e.
-  represented by either `[]` or `{}`).
-* Element path `.` represents the root element, and is used to separate object
-  members. `[N]` is used to specify the value of an array element at index `N`.
-
-See the examples `test_complex_01.json` and `test_complex_01.expected` to better understand element paths.
-
-## Understanding reader/writer test output
-
-When a test is run, output files are generated beside the input test files. Below is a short description of the content of each file:
-
-* `test_complex_01.json`: input JSON document.
-* `test_complex_01.expected`: flattened JSON element tree used to check if
-  parsing was corrected.
-* `test_complex_01.actual`: flattened JSON element tree produced by `jsontest`
-  from reading `test_complex_01.json`.
-* `test_complex_01.rewrite`: JSON document written by `jsontest` using the
-  `Json::Value` parsed from `test_complex_01.json` and serialized using
-  `Json::StyledWritter`.
-* `test_complex_01.actual-rewrite`: flattened JSON element tree produced by
-  `jsontest` from reading `test_complex_01.rewrite`.
-* `test_complex_01.process-output`: `jsontest` output, typically useful for
-  understanding parsing errors.
+The API reference is generated with Doxygen from `doc/web_doxyfile.in`. The
+published upstream reference is at
+<https://open-source-parsers.github.io/jsoncpp-docs/doxygen/>.
 
 ## Versioning rules
 
-Consumers of this library require a strict approach to incrementing versioning of the JsonCpp library. Currently, we follow the below set of rules:
+Consumers of this library rely on strict ABI/version rules:
 
-* Any new public symbols require a minor version bump.
-* Any alteration or removal of public symbols requires a major version bump, including changing the size of a class. This is necessary for
-consumers to do dependency injection properly.
+* New public symbols require a minor version bump.
+* Removing or changing public symbols, including changing class sizes, requires a major version bump.
+
+This fork intentionally preserves the `00.11.0` package version metadata while
+backporting upstream fixes; coordinate version-number changes with the
+maintainer.
 
 ## Preparing code for submission
 
-Generally, JsonCpp's style guide has been pretty relaxed, with the following common themes:
+Match `.clang-format` (LLVM style, 2-space indentation, attached braces) and the surrounding file's conventions:
 
-* Variables and function names use lower camel case (E.g. parseValue or collectComments).
-* Class use camel case (e.g. OurReader)
-* Member variables have a trailing underscore
-* Prefer `nullptr` over `NULL`.
-* Passing by non-const reference is allowed.
-* Single statement if blocks may omit brackets.
-* Generally prefer less space over more space.
+* Functions and variables use lower camel case (`parseValue`, `collectComments`).
+* Classes use PascalCase (`OurReader`); member variables have a trailing underscore.
+* Use `JSONCPP_NULL` (not bare `nullptr`) in C++03-compiled code unless guarded by `JSONCPP_CXX_STD_11`.
+* Prefer `const` correctness and `const&` for input parameters; non-const references are used by the existing code where mutation is the API.
+* Keep public behavior compatible with C++03 consumers as well as C++11 and later.
 
-For an example:
-
-```c++
-bool Reader::decodeNumber(Token& token) {
-  Value decoded;
-  if (!decodeNumber(token, decoded))
-    return false;
-  currentValue().swapPayload(decoded);
-  currentValue().setOffsetStart(token.start_ - begin_);
-  currentValue().setOffsetLimit(token.end_ - begin_);
-  return true;
-}
-```
-
-Before submitting your code, ensure that you meet the versioning requirements above, follow the style guide of the file you are modifying (or the above rules for new files), and run clang format. Meson exposes clang format with the following command:
-
-```
-ninja -v -C build-${LIB_TYPE}/ clang-format
-```
+Run the gates relevant to your change (at minimum a normal unit-test build and
+`python -I _copies_check.py` after regenerating the derived trees) before
+opening a pull request. Commits should describe the change cleanly without
+listing every touched file.

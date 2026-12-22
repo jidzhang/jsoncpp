@@ -85,7 +85,7 @@ echo   runtime checks...
 cl %CLFLAGS% /I"%ROOT%\include" /I"%ROOT%\src\lib_json" ^
  "%ROOT%\gate\no64_check.cpp" json_reader.obj json_value.obj json_writer.obj /Fe:no64_check.exe > check.log 2>&1
 if errorlevel 1 ( echo [FAILED] see "%OUT%\no64\check.log" & type check.log & endlocal & exit /b 1 )
-no64_check.exe
+.\no64_check.exe
 if errorlevel 1 ( endlocal & exit /b 1 )
 echo   [OK] JSON_NO_INT64: three copies compile, runtime checks pass
 endlocal
@@ -103,7 +103,7 @@ cd /d "%OUT%\x87"
  "%ROOT%\src\lib_json\json_reader.cpp" "%ROOT%\src\lib_json\json_value.cpp" "%ROOT%\src\lib_json\json_writer.cpp" ^
  "%ROOT%\gate\float_exact_check.cpp" -o float_x87.exe > build.log 2>&1
 if errorlevel 1 ( echo [FAILED] see "%OUT%\x87\build.log" & type build.log & endlocal & exit /b 1 )
-float_x87.exe
+.\float_x87.exe
 if errorlevel 1 ( endlocal & exit /b 1 )
 
 echo   SSE2 build...
@@ -112,7 +112,7 @@ cd /d "%OUT%\sse2"
  "%ROOT%\src\lib_json\json_reader.cpp" "%ROOT%\src\lib_json\json_value.cpp" "%ROOT%\src\lib_json\json_writer.cpp" ^
  "%ROOT%\gate\float_exact_check.cpp" -o float_sse2.exe > build.log 2>&1
 if errorlevel 1 ( echo [FAILED] see "%OUT%\sse2\build.log" & type build.log & endlocal & exit /b 1 )
-float_sse2.exe
+.\float_sse2.exe
 if errorlevel 1 ( endlocal & exit /b 1 )
 echo   [OK] float parsing bit-exact on x87 and SSE2 builds
 endlocal

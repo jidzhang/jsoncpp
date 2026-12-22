@@ -52,17 +52,22 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Compile gate (JSON_USE_EXCEPTION=0, JSON_NO_INT64)
+      - name: Test gate (JSON_USE_EXCEPTION=0)
         if: matrix.name == 'C++11'
         run: |
           cmake -S . -B build-noexc -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS=-DJSON_USE_EXCEPTION=0 \
-            -DJSONCPP_WITH_TESTS=OFF \
             -DBUILD_SHARED_LIBS=OFF \
-            -DBUILD_OBJECT_LIBS=OFF
+            -DBUILD_OBJECT_LIBS=OFF \
+            -DJSONCPP_WITH_TESTS=ON \
+            -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
           cmake --build build-noexc --parallel
+          ctest --test-dir build-noexc --output-on-failure
 
+      - name: Compile gate (JSON_NO_INT64)
+        if: matrix.name == 'C++11'
+        run: |
           cmake -S . -B build-no64 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS=-DJSON_NO_INT64 \
@@ -130,11 +135,12 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
 
-      - name: Compile gate (JSON_USE_EXCEPTION=0)
+      - name: Test gate (JSON_USE_EXCEPTION=0)
         if: matrix.name == 'shared-C++17'
         run: |
-          cmake -S . -B build-noexc -A x64 -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF -DJSONCPP_WITH_TESTS=OFF "-DCMAKE_CXX_FLAGS=/DJSON_USE_EXCEPTION=0"
+          cmake -S . -B build-noexc -A x64 -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF -DJSONCPP_WITH_TESTS=ON -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF "-DCMAKE_CXX_FLAGS=/EHsc /DJSON_USE_EXCEPTION=0"
           cmake --build build-noexc --config Release --parallel
+          ctest --test-dir build-noexc -C Release --output-on-failure
 
   generated-trees:
     name: Generated trees (dist / src-flat)

@@ -334,8 +334,9 @@ public:
    * - `"allowSingleQuotes": false or true`
    *   - true if '' are allowed for strings (both keys and values)
    * - `"stackLimit": integer`
-   *   - Exceeding stackLimit (recursive depth of `readValue()`) will cause an
-   *     exception.
+   *   - Exceeding stackLimit (recursive depth of `readValue()`) throws
+   *     `Json::RuntimeError` when `JSON_USE_EXCEPTION` is on, or returns
+   *     `false` with an entry in `errs` when `JSON_USE_EXCEPTION=0`.
    *   - This is a security issue (seg-faults caused by deeply nested JSON), so
    *     the default is low.
    *   - The limit only counts nesting levels; it knows nothing about the

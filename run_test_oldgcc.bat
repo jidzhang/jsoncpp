@@ -10,6 +10,8 @@ REM
 REM  Per (compiler, standard) cell:
 REM    [1]-[3] compile the three library copies (src/lib_json, dist, src-flat)
 REM    [4]     build the official unit tests and run them
+REM  Per toolchain row it also builds and runs the unit tests with
+REM  JSON_USE_EXCEPTION=0 in c++98 mode.
 REM
 REM  Toolchain roots come from MINGW4_HOME / MINGW481_HOME / MINGW12_HOME when
 REM  set; otherwise the D:\dev locations below are used. Set OLDGCC_ONLY to a
@@ -69,6 +71,8 @@ for %%S in (%STDS%) do (
   call :cell %LABEL% "%GXX%" %%S
   if errorlevel 1 set "ROWFAIL=1"
 )
+call :noexc "%LABEL%" "%GXX%"
+if errorlevel 1 set "ROWFAIL=1"
 REM %ROWFAIL% is expanded on this line, i.e. before endlocal takes effect.
 endlocal & exit /b %ROWFAIL%
 
@@ -107,9 +111,29 @@ echo [4/4] unit tests
 cd /d "%O%\test"
 "%GXX%" -std=%STD% %FLAGS% -I"%ROOT%\include" -I"%ROOT%\src\test_lib_json" -static "%O%\src\json_reader.o" "%O%\src\json_value.o" "%O%\src\json_writer.o" "%ROOT%\src\test_lib_json\main.cpp" "%ROOT%\src\test_lib_json\jsontest.cpp" "%ROOT%\src\test_lib_json\fuzz.cpp" -o test_lib.exe > build.log 2>&1
 if errorlevel 1 ( echo [FAILED] see "%O%\test\build.log" & type build.log & endlocal & exit /b 1 )
-test_lib.exe > run.log 2>&1
+"%O%\test\test_lib.exe" > run.log 2>&1
 set RC=%errorlevel%
 findstr /C:"tests passed" run.log
 if not "%RC%"=="0" ( echo [FAILED] see "%O%\test\run.log" & type run.log & endlocal & exit /b 1 )
+endlocal
+exit /b 0
+
+REM ---- one JSON_USE_EXCEPTION=0 runtime run per row, in C++98 mode ----------
+:noexc
+setlocal
+set LABEL=%~1
+set GXX=%~2
+set O=%OUT%\%LABEL%-noexc
+mkdir "%O%" 2>nul
+
+echo --- %LABEL% JSON_USE_EXCEPTION=0 (c++98) ---
+cd /d "%O%"
+"%GXX%" -std=c++98 %FLAGS% -DJSON_USE_EXCEPTION=0 -I"%ROOT%\include" -I"%ROOT%\src\test_lib_json" -static "%ROOT%\src\lib_json\json_reader.cpp" "%ROOT%\src\lib_json\json_value.cpp" "%ROOT%\src\lib_json\json_writer.cpp" "%ROOT%\src\test_lib_json\main.cpp" "%ROOT%\src\test_lib_json\jsontest.cpp" "%ROOT%\src\test_lib_json\fuzz.cpp" -o test_noexc.exe > build.log 2>&1
+if errorlevel 1 ( echo [FAILED] see "%O%\build.log" & type build.log & endlocal & exit /b 1 )
+"%O%\test_noexc.exe" > run.log 2>&1
+set RC=%errorlevel%
+findstr /C:"tests passed" run.log
+if not "%RC%"=="0" ( echo [FAILED] see "%O%\run.log" & type run.log & endlocal & exit /b 1 )
+if errorlevel 1 ( echo [FAILED] summary missing in "%O%\run.log" & type run.log & endlocal & exit /b 1 )
 endlocal
 exit /b 0

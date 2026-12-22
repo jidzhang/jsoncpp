@@ -58,10 +58,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Json::CharReader* reader(builder.newCharReader());
   Json::Value root;
   const char* data_str = reinterpret_cast<const char*>(data);
+#if JSON_USE_EXCEPTION
   try {
     reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
   } catch (Json::Exception const&) {
   }
+#else
+  reader->parse(data_str, data_str + size, &root, JSONCPP_NULL);
+#endif
   delete reader;
   // Whether it succeeded or not doesn't matter.
   return 0;
